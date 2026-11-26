@@ -33,8 +33,8 @@ router = APIRouter(
     dependencies=[Depends(soignant_connecte)],
 )
 
-CHAMPS_OBLIGATOIRES = ("login", "nom", "prenom", "mot_de_passe", "profession", "date_arrivee")
-CHAMPS_PATIENT = ("date_arrivee", "date_depart_prevue", "chambre_id")
+CHAMPS_OBLIGATOIRES = ("login", "nom", "prenom", "mot_de_passe", "profession", "date_arrivee", "apte")
+CHAMPS_PATIENT = ("date_arrivee", "date_depart_prevue", "chambre_id", "apte", "description_etat")
 
 
 def _utilisateur_ou_404(db: Session, utilisateur_id: int) -> m.Utilisateur:
@@ -133,6 +133,7 @@ def creer_utilisateur(donnees: schemas.CompteCreation, db: Session = Depends(get
             date_arrivee=donnees.date_arrivee,
             date_depart_prevue=donnees.date_depart_prevue,
             chambre_id=donnees.chambre_id,
+            description_etat=donnees.description_etat,
         )
     elif donnees.role == "administrateur":
         compte = m.Administrateur(**commun, profession=donnees.profession)
@@ -160,7 +161,8 @@ def modifier_utilisateur(
     changements.pop("profession", None) if isinstance(compte, m.Patient) else None
     if isinstance(compte, m.Soignant) and any(changements.get(c) is not None for c in CHAMPS_PATIENT):
         raise HTTPException(
-            status_code=422, detail="Dates et chambre ne concernent que les patients."
+            status_code=422,
+            detail="Dates, chambre, aptitude et description de l'état ne concernent que les patients.",
         )
     if isinstance(compte, m.Soignant):
         for c in CHAMPS_PATIENT:

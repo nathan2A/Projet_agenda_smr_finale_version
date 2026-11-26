@@ -1,6 +1,7 @@
 /**
  * Gabarit commun des écrans connectés : menu latéral à gauche, bouton de
  * déconnexion en haut à droite (avec « Synchroniser » et la jauge de zoom à côté).
+ * Le pop-up « Ce RDV a été annulé par … » s'affiche par-dessus n'importe quel écran.
  * Le zoom s'applique à la zone de travail seulement (pas au menu ni à ces boutons).
  *
  * Fonctionnement du zoom : toute l'interface est en rem, on agrandit donc la
@@ -14,6 +15,7 @@ import { Outlet, useNavigate } from "react-router-dom";
 import { FaPowerOff } from "react-icons/fa6";
 import { useAuth, useUtilisateur } from "@/hooks/useAuth";
 import { PopupMessage } from "@/components/ui/PopupMessage";
+import { PopupAnnulations } from "@/components/ui/PopupAnnulations";
 import { BoutonSynchroniser } from "./BoutonSynchroniser";
 import { JaugeZoom, useZoom } from "./JaugeZoom";
 import { Sidebar } from "./Sidebar";
@@ -56,6 +58,8 @@ export function AppLayout() {
         </div>
         <Outlet />
       </main>
+
+      <PopupAnnulations />
 
       {confirmerDeconnexion && (
         <PopupMessage variante="deconnexion" titre="Déconnexion" onFermer={() => setConfirmerDeconnexion(false)}>

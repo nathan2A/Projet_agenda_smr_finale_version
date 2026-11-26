@@ -16,6 +16,10 @@
  *
  * Mise en page : le titre reste en haut, seul le tableau défile (sa barre de
  * défilement est entre le tableau et la légende, qui reste visible à droite).
+ *
+ * « Hôpital de Jour » (HDJ, prop `hdj`) : même écran, une ligne par patient
+ * présent ce jour-là sans chambre attribuée (patients HDJ).
+ * Patient « Inapte » : sa ligne est teintée de rouge et son nom écrit en rouge.
  */
 import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
@@ -28,9 +32,10 @@ import { RdvInfoModal } from "@/components/rdv/RdvInfoModal";
 import { BandeauHorsLigne, Chargement, ListeVide } from "@/components/ui/Etats";
 import { LegendeCouleurs } from "@/components/unite/LegendeCouleurs";
 import { useUtilisateur } from "@/hooks/useAuth";
+import { useInaptes } from "@/hooks/useAptitude";
 import { useEditionPlanning } from "@/hooks/useEditionPlanning";
 import { useRdvJour } from "@/hooks/useRdv";
-import { useOccupation } from "@/hooks/useReferentiel";
+import { useOccupation, usePatients } from "@/hooks/useReferentiel";
 import { rdvApi } from "@/services/api";
 import { saisieDepuisRdv } from "@/services/api/rdv";
 import { couleurRdv, couleurTexteSur, COULEURS_UI } from "@/theme/couleursRdv";
@@ -92,12 +97,17 @@ function Pastille({ rdv, echelle, jour, onClick }: { rdv: RendezVous; echelle: E
   );
 }
 
-export function PageUnite() {
+export function PageUnite({ hdj = false }: { hdj?: boolean }) {
   const numeroUnite = Number(useParams().numero);
+  const nomUnite = hdj ? "Hôpital de Jour" : `Unité ${numeroUnite}`;
   const moi = useUtilisateur();
   const [jour, setJour] = useState(() => new Date());
   const estAujourdhui = isSameDay(jour, new Date());
-  const occupation = useOccupation(format(jour, "yyyy-MM-dd"));
+  // Unité : chambres de l'étage (GET /plan) ; HDJ : patients sans chambre (GET /patients)
+  const occupationUnite = useOccupation(format(jour, "yyyy-MM-dd"), !hdj);
+  const patients = usePatients(hdj);
+  const occupation = hdj ? patients : occupationUnite;
+  const { estInapte } = useInaptes();
   const rdvJour = useRdvJour(jour);
   const edition = useEditionPlanning();
   const [selection, setSelection] = useState<RendezVous | null>(null);
@@ -126,7 +136,18 @@ export function PageUnite() {
       // Un RDV en attente n'a pas encore d'heure : il apparaîtra après « Synchroniser »
       if (r.patient && r.statut !== "en_attente") rdvParPatient.set(r.patient.id, [...(rdvParPatient.get(r.patient.id) ?? []), r]);
     });
-    return (occupation.data ?? [])
+    const trierRdv = (rdvs: RendezVous[]) =>
+      // Les plus longs d'abord : les plus courts s'affichent par-dessus
+      [...rdvs].sort((a, b) => depuisIso(b.fin).getTime() - depuisIso(b.debut).getTime() - (depuisIso(a.fin).getTime() - depuisIso(a.debut).getTime()) || a.debut.localeCompare(b.debut));
+    if (hdj) {
+      // Patients présents ce jour-là, sans chambre attribuée
+      const j = format(jour, "yyyy-MM-dd");
+      return (patients.data ?? [])
+        .filter((p) => !p.chambre && p.dateArrivee <= j && (!p.dateDepartPrevue || p.dateDepartPrevue >= j))
+        .sort((a, b) => formatNom(a).localeCompare(formatNom(b), "fr"))
+        .map((p) => ({ cle: `hdj-${p.id}`, numero: null as number | null, patient: p as PatientResume | null, rdvs: trierRdv(rdvParPatient.get(p.id) ?? []) }));
+    }
+    return (occupationUnite.data ?? [])
       .filter((o) => o.chambre.etage === numeroUnite)
       .sort((a, b) => a.chambre.numero - b.chambre.numero)
       .flatMap((o) =>
@@ -134,14 +155,13 @@ export function PageUnite() {
           const rdvs = p ? [...(rdvParPatient.get(p.id) ?? [])].sort((a, b) => a.debut.localeCompare(b.debut)) : [];
           return {
             cle: `${o.chambre.id}-${p?.id ?? "vide"}`,
-            numero: o.chambre.numero,
+            numero: o.chambre.numero as number | null,
             patient: p,
-            // Les plus longs d'abord : les plus courts s'affichent par-dessus
-            rdvs: [...rdvs].sort((a, b) => depuisIso(b.fin).getTime() - depuisIso(b.debut).getTime() - (depuisIso(a.fin).getTime() - depuisIso(a.debut).getTime()) || a.debut.localeCompare(b.debut)),
+            rdvs: trierRdv(rdvs),
           };
         }),
       );
-  }, [occupation.data, rdvJour.data, numeroUnite]);
+  }, [hdj, patients.data, occupationUnite.data, rdvJour.data, numeroUnite, jour]);
 
   /** Même échelle pour toutes les lignes de la journée. */
   const echelle = useMemo<Echelle>(() => {
@@ -168,9 +188,9 @@ export function PageUnite() {
           className="flex items-center rounded-full px-[1.6rem] py-[0.35rem] text-center text-[1.2rem] font-normal"
           style={{ backgroundColor: estAujourdhui ? COULEURS_UI.jourActuel : COULEURS_UI.gris }}
         >
-          <span aria-hidden>Unité {numeroUnite}, Date :&nbsp;</span>
+          <span aria-hidden>{nomUnite}, Date :&nbsp;</span>
           <span className="sr-only" aria-live="polite">
-            Unité {numeroUnite}, date : {jjmmaaaa(jour)}
+            {nomUnite}, date : {jjmmaaaa(jour)}
             {estAujourdhui && " (aujourd'hui)"}
           </span>
           {/* Cliquer sur la date ouvre le calendrier ; on peut aussi l'écrire au clavier */}
@@ -228,11 +248,11 @@ export function PageUnite() {
         ) : enErreur && !occupation.data ? (
           <BandeauHorsLigne message="Impossible de charger l'unité." onReessayer={() => occupation.refetch()} />
         ) : lignes.length === 0 ? (
-          <ListeVide texte={`Aucune chambre trouvée pour l'unité ${numeroUnite}.`} />
+          <ListeVide texte={hdj ? "Aucun patient en hôpital de jour ce jour-là." : `Aucune chambre trouvée pour l'unité ${numeroUnite}.`} />
         ) : (
           <table className="w-full table-fixed border-collapse">
             <caption className="sr-only">
-              Rendez-vous du jour, unité {numeroUnite}, par chambre : matin puis après-midi (à partir de {DEBUT_APRES_MIDI}h),
+              Rendez-vous du jour, {hdj ? "hôpital de jour, par patient" : `unité ${numeroUnite}, par chambre`} : matin puis après-midi (à partir de {DEBUT_APRES_MIDI}h),
               sur une échelle de temps de {echelle.debut}h à {echelle.fin}h
             </caption>
             <colgroup>
@@ -242,23 +262,31 @@ export function PageUnite() {
             </colgroup>
             <thead className="sr-only">
               <tr>
-                <th scope="col">Chambre et patient</th>
+                <th scope="col">{hdj ? "Patient" : "Chambre et patient"}</th>
                 <th scope="col">Matin</th>
                 <th scope="col">Après-midi</th>
               </tr>
             </thead>
             <tbody>
-              {lignes.map((l) => (
-                <tr key={l.cle} className="h-[2.6rem]">
+              {lignes.map((l) => {
+                const inapte = estInapte(l.patient?.id);
+                return (
+                <tr key={l.cle} className={`h-[2.6rem] ${inapte ? "bg-fond-inapte" : ""}`} title={inapte ? "Patient inapte à la pratique" : undefined}>
                   <th scope="row" className={`${cellule} p-0 text-center text-[0.85rem] font-normal`}>
                     {l.patient ? (
                       <Link
                         to={`/patients/${l.patient.id}/agenda`}
-                        className="flex h-full min-h-[2.4rem] w-full items-center justify-center px-[0.4rem] transition hover:bg-orange"
-                        aria-label={`Agenda de ${formatNom(l.patient)}, chambre ${l.numero}`}
+                        className={`flex h-full min-h-[2.4rem] w-full items-center justify-center px-[0.4rem] transition hover:bg-orange ${inapte ? "font-medium text-inapte" : ""}`}
+                        aria-label={`Agenda de ${formatNom(l.patient)}${l.numero !== null ? `, chambre ${l.numero}` : ""}${inapte ? ", patient inapte" : ""}`}
                       >
                         <span>
-                          {formatNom(l.patient)} <strong>{l.numero}</strong>
+                          {formatNom(l.patient)}
+                          {l.numero !== null && (
+                            <>
+                              {" "}
+                              <strong>{l.numero}</strong>
+                            </>
+                          )}
                         </span>
                       </Link>
                     ) : (
@@ -274,7 +302,8 @@ export function PageUnite() {
                     </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         )}

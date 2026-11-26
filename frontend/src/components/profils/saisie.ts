@@ -13,6 +13,7 @@ const VIDE: Omit<SaisieProfil, "type"> = {
   chambreId: null,
   dateArrivee: "",
   dateDepartPrevue: "",
+  descriptionEtat: "",
 };
 
 const jour = (iso?: string | null) => (iso ? iso.slice(0, 10) : "");
@@ -35,6 +36,7 @@ export const saisieDepuisPatient = (p: Patient): SaisieProfil => ({
   chambreId: p.chambre?.id ?? null,
   dateArrivee: jour(p.dateArrivee),
   dateDepartPrevue: jour(p.dateDepartPrevue),
+  descriptionEtat: p.descriptionEtat ?? "",
 });
 
 export const saisieDepuisSoignant = (s: Soignant | Utilisateur): SaisieProfil => ({

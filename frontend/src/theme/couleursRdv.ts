@@ -52,7 +52,9 @@ export const COULEURS_UI = {
   valider: "#145504", // « Valider le RDV »
   supprimer: "#b32c2c", // « Supprimer le RDV »
   erreur: "#e61c26",
-  succes: "#45c540",
+  succes: "#45c540", // aussi le bouton « Apte »
+  inapte: "#b32c2c", // bouton « Inapte », nom d'un patient inapte
+  fondInapte: "#ffd6d6", // bloc / ligne d'un patient inapte (Annuaire, Unités, HDJ)
 };
 
 /** Supprime accents et majuscules pour comparer des libellés. */

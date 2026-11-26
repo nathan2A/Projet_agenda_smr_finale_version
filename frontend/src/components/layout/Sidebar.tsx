@@ -1,7 +1,8 @@
 /**
  * Menu latéral noir (maquettes 01-04) : replié, il n'affiche que les icônes ;
  * le bouton « burger » le déplie avec les libellés.
- * Les entrées « prochaine version » sont visibles mais inactives.
+ * Les entrées pas encore développées (Activité, Menu, Signaler un bug) mènent
+ * à l'écran « En cours de développement ».
  */
 import type { ReactNode } from "react";
 import { NavLink } from "react-router-dom";
@@ -21,8 +22,8 @@ const ENTREES: Record<Role, Entree[]> = {
   patient: [
     { libelle: "Agenda", icone: <FaCalendarDays />, vers: "/agenda" },
     { libelle: "Mon profil", icone: <FaUser />, vers: "/profil" },
-    { libelle: "Activité", icone: <FaDumbbell className="-rotate-45" /> },
-    { libelle: "Menu", icone: <FaUtensils /> },
+    { libelle: "Activité", icone: <FaDumbbell className="-rotate-45" />, vers: "/activite" },
+    { libelle: "Menu", icone: <FaUtensils />, vers: "/menu" },
   ],
   soignant: [
     { libelle: "Agenda", icone: <FaCalendarDays />, vers: "/agenda" },
@@ -30,8 +31,13 @@ const ENTREES: Record<Role, Entree[]> = {
     { libelle: "Annuaire", icone: <FaUsers />, vers: "/annuaire" },
     { libelle: "Unité 0", icone: texteUnite(0), vers: "/unites/0" },
     { libelle: "Unité 1", icone: texteUnite(1), vers: "/unites/1" },
-    { libelle: "Menu", icone: <FaUtensils /> },
-    { libelle: "Signaler un bug", icone: <FaBug />, petit: true },
+    {
+      libelle: "Hôpital de Jour",
+      icone: <span className="text-[1.25rem] font-light leading-none tracking-tight">HDJ</span>,
+      vers: "/hdj",
+    },
+    { libelle: "Menu", icone: <FaUtensils />, vers: "/menu" },
+    { libelle: "Signaler un bug", icone: <FaBug />, vers: "/signaler-bug", petit: true },
     { libelle: "Ajouter un compte", icone: <FaPlus />, vers: "/profils/nouveau", petit: true },
   ],
 };

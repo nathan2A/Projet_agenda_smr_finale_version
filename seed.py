@@ -91,6 +91,7 @@ def main():
     with Session(engine) as session:
         # 1) On vide, dans l'ordre inverse des dépendances (les RDV d'abord)
         for table in (
+            m.Notification.__table__,
             m.rdv_soignants,
             m.RDV.__table__,
             m.Patient.__table__,

@@ -20,13 +20,15 @@ import { formatNom } from "@/utils/noms";
 const normaliser = (t: string) => t.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 
 function CartePatient({ p, present }: { p: Patient; present: boolean }) {
+  // Patient « Inapte » : bloc entouré de rouge, nom en rouge
   return (
     <li>
       <Link
         to={`/patients/${p.id}/agenda`}
-        className="flex min-h-[3.4rem] flex-col items-center justify-center rounded-charte bg-orange px-[0.8rem] py-[0.4rem] text-center transition hover:brightness-95"
+        title={p.apte ? undefined : "Patient inapte à la pratique"}
+        className={`flex min-h-[3.4rem] flex-col items-center justify-center rounded-charte px-[0.8rem] py-[0.4rem] text-center transition hover:brightness-95 ${p.apte ? "bg-orange" : "border-[0.2rem] border-inapte bg-fond-inapte"}`}
       >
-        <span className="text-[1.15rem] font-bold leading-tight">
+        <span className={`text-[1.15rem] font-bold leading-tight ${p.apte ? "" : "text-inapte"}`}>
           {formatNom(p)}
           {p.chambre ? ` : ${p.chambre.numero}` : ""}
         </span>
@@ -86,7 +88,7 @@ export function PageAnnuaire() {
     const etages = [...new Set(presents.map((p) => p.chambre?.etage ?? 999))].sort((a, b) => a - b);
     return [
       ...etages.map((e) => ({
-        titre: e === 999 ? "Sans chambre (hôpital de jour)" : `Unité ${e}`,
+        titre: e === 999 ? "Hôpital de Jour" : `Unité ${e}`,
         present: true,
         patients: presents.filter((p) => (p.chambre?.etage ?? 999) === e),
       })),

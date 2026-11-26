@@ -1,7 +1,8 @@
 /**
  * Formulaire de profil (maquettes 24 « soignant » et 19 « patient »), en
  * création comme en modification. Mise en page des fiches profil : sections
- * « Identité », « Identification » et, pour un patient, « Séjour ».
+ * « Identité », « Identification » et, pour un patient, « Séjour » et
+ * « Description de la pathologie / état du patient » (visible des soignants seulement).
  *
  * - L'identifiant est proposé automatiquement (« NOM Prénom ») tant qu'on ne
  *   l'a pas modifié à la main (utile pour deux homonymes).
@@ -68,7 +69,7 @@ export function FormulaireProfil({ titre, mode, initiale, onValider, onRetour }:
   const [envoi, setEnvoi] = useState(false);
   const ids = {
     nom: useId(), prenom: useId(), naissance: useId(), email: useId(), tel: useId(), profession: useId(),
-    identifiant: useId(), mdp: useId(), chambre: useId(), arrivee: useId(), depart: useId(),
+    identifiant: useId(), mdp: useId(), chambre: useId(), arrivee: useId(), depart: useId(), description: useId(),
   };
 
   const changer = (champ: keyof SaisieProfil, valeur: string | number | null) =>
@@ -226,6 +227,22 @@ export function FormulaireProfil({ titre, mode, initiale, onValider, onRetour }:
                     <input id={ids.depart} type="date" className={champ} value={s.dateDepartPrevue} onChange={(e) => changer("dateDepartPrevue", e.target.value)} />
                   </Ligne>
                 )}
+              </Section>
+            )}
+
+            {!soignant && (
+              <Section titre="Description de la pathologie / état du patient">
+                <label htmlFor={ids.description} className="sr-only">
+                  Description de la pathologie / état du patient
+                </label>
+                <textarea
+                  id={ids.description}
+                  rows={4}
+                  className={`${champ} block !max-w-[36rem] leading-[1.6rem]`}
+                  value={s.descriptionEtat}
+                  onChange={(e) => changer("descriptionEtat", e.target.value)}
+                  placeholder="Visible uniquement par les soignants"
+                />
               </Section>
             )}
           </div>

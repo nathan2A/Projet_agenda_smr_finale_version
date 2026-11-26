@@ -5,6 +5,7 @@
  * Le mot de passe n'est jamais renvoyé par le backend : il est masqué.
  * Un soignant peut modifier ou supprimer son propre profil.
  */
+import type { ReactNode } from "react";
 import { EnteteDate } from "@/components/layout/EnteteDate";
 import { ActionsProfil } from "@/components/profils/ActionsProfil";
 import { useUtilisateur } from "@/hooks/useAuth";
@@ -15,7 +16,7 @@ import { formatPrenom, identifiantAffiche } from "@/utils/noms";
 const NON_RENSEIGNE = "Non renseigné";
 const date = (iso?: string | null) => (iso ? jjmmaaaa(depuisIso(iso)) : NON_RENSEIGNE);
 
-export function Section({ titre, lignes }: { titre: string; lignes: [string, string | undefined | null][] }) {
+export function Section({ titre, lignes }: { titre: string; lignes: [string, ReactNode | undefined | null][] }) {
   return (
     <section className="mt-[1.6rem] first:mt-0" aria-labelledby={`section-${titre}`}>
       <h2 id={`section-${titre}`} className="font-normal underline underline-offset-[0.2rem]">

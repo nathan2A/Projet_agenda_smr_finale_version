@@ -50,7 +50,11 @@ export interface Coordonnees {
 export interface Patient extends PatientResume, Coordonnees {
   dateArrivee: string;
   dateDepartPrevue: string | null;
-  chambre: Chambre | null;
+  chambre: Chambre | null; // null : hôpital de jour (HDJ)
+  /** Apte à la pratique (bouton « Apte / Inapte », soignants uniquement). */
+  apte: boolean;
+  /** Description de la pathologie / état du patient (soignants uniquement). */
+  descriptionEtat?: string;
 }
 
 export interface SoignantResume {
@@ -83,6 +87,7 @@ export interface SaisieProfil {
   chambreId: number | null; // patient
   dateArrivee: string; // patient
   dateDepartPrevue: string; // patient (modification) ; vide = inconnue
+  descriptionEtat: string; // patient : description de la pathologie / état
 }
 
 /** Devenir d'un RDV à venir d'un soignant supprimé. */
@@ -208,6 +213,14 @@ export interface ErreurApi {
   code: string;
   message: string; // en français, prêt à afficher
   conflits?: Conflit[];
+}
+
+/** Message à afficher en pop-up (ex. « Ce RDV a été annulé par QUINET Marc. »). */
+export interface NotificationAnnulation {
+  id: number;
+  message: string;
+  creeeLe: string;
+  rdv: { id: number; debut: string; fin: string; type: TypeRdv } | null;
 }
 
 /** Une chambre et les patients qui l'occupent un jour donné (vues Unité). */

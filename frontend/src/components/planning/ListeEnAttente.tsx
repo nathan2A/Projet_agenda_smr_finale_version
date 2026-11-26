@@ -9,9 +9,11 @@ import { FaHourglassHalf } from "react-icons/fa6";
 import type { RendezVous } from "@/types";
 import { depuisIso, jourCourtEtDate } from "@/utils/dates";
 import { formatNom } from "@/utils/noms";
+import { useInaptes } from "@/hooks/useAptitude";
 
 export function ListeEnAttente({ rdvs, onOuvrir }: { rdvs: RendezVous[]; onOuvrir: (r: RendezVous) => void }) {
   const [ouvert, setOuvert] = useState(true);
+  const { estInapte } = useInaptes();
   if (!rdvs.length) return null;
   const tries = [...rdvs].sort((a, b) => a.debut.localeCompare(b.debut) || a.id - b.id);
   const duree = (r: RendezVous) => Math.round((depuisIso(r.fin).getTime() - depuisIso(r.debut).getTime()) / 60000);
@@ -38,7 +40,12 @@ export function ListeEnAttente({ rdvs, onOuvrir }: { rdvs: RendezVous[]; onOuvri
                 className="rounded-full border border-[#b88400]/40 bg-white px-[0.7rem] py-[0.1rem] hover:bg-orange"
               >
                 {jourCourtEtDate(depuisIso(r.debut))} · {r.type.libelle} · {duree(r)} min
-                {r.patient ? ` · ${formatNom(r.patient)}` : ""}
+                {r.patient && (
+                  <>
+                    {" · "}
+                    <span className={estInapte(r.patient.id) ? "text-inapte" : undefined}>{formatNom(r.patient)}</span>
+                  </>
+                )}
               </button>
             </li>
           ))}

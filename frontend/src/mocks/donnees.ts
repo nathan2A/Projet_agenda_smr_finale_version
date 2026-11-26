@@ -21,7 +21,9 @@ export interface UtilisateurMock {
   // patients
   date_arrivee?: string;
   date_depart_prevue?: string | null;
-  chambre_id?: number | null;
+  chambre_id?: number | null; // null : hôpital de jour (HDJ)
+  apte?: boolean; // false : « Inapte » (bouton des soignants)
+  description_etat?: string | null; // description de la pathologie / état
 }
 
 export interface RdvMock {
@@ -100,7 +102,7 @@ const aujourdhui = new Date();
 const jour = (decalage: number) => format(addDays(aujourdhui, decalage), "yyyy-MM-dd");
 
 const patient = (
-  id: number, nom: string, prenom: string, chambre: number, arrivee: number, depart: number, naissance: string,
+  id: number, nom: string, prenom: string, chambre: number | null, arrivee: number, depart: number, naissance: string,
 ): UtilisateurMock => ({
   id,
   login: `${nom} ${prenom}`,
@@ -112,7 +114,7 @@ const patient = (
   telephone: `06 ${String(id).padStart(2, "0")} 45 ${String(id * 7 % 100).padStart(2, "0")} 12`,
   date_arrivee: jour(arrivee),
   date_depart_prevue: jour(depart),
-  chambre_id: chambreId(chambre),
+  chambre_id: chambre === null ? null : chambreId(chambre),
 });
 
 export const patients: UtilisateurMock[] = [
@@ -131,6 +133,9 @@ export const patients: UtilisateurMock[] = [
   patient(111, "TANGUY", "Paul", 208, -6, 16, "1947-11-23"),
   patient(112, "PRIGENT", "Jeanne", 212, -11, 10, "1935-04-28"),
   patient(113, "CORRE", "René", 215, -1, 21, "1950-02-02"),
+  // Hôpital de jour (HDJ) : pas de chambre
+  patient(114, "LE GOFF", "Bernard", null, -10, 30, "1956-05-14"),
+  patient(115, "COLIN", "Odile", null, -4, 25, "1961-09-03"),
 ];
 
 export const utilisateurs: UtilisateurMock[] = [...soignants, ...patients];

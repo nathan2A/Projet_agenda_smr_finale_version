@@ -49,8 +49,13 @@ export async function listerRdv(f: FiltreRdv): Promise<RendezVous[]> {
 const poster = (corps: RDVCreationJSON) => appeler<RDVJSON>({ methode: "POST", chemin: "/rdv", json: corps });
 const patcher = (id: number, corps: Partial<RDVCreationJSON>) =>
   appeler<RDVJSON>({ methode: "PATCH", chemin: `/rdv/${id}`, json: corps });
-/** Le backend n'efface jamais un RDV : « supprimer » = annuler (POST /rdv/{id}/annuler). */
-const annuler = (id: number) => appeler<RDVJSON>({ methode: "POST", chemin: `/rdv/${id}/annuler` });
+/**
+ * Le backend n'efface jamais un RDV : « supprimer » = annuler (POST /rdv/{id}/annuler).
+ * Le patient et les soignants du RDV sont prévenus (« Ce RDV a été annulé par… »),
+ * sauf pour un retour arrière (`notifier` = false) : le RDV n'a jamais vraiment existé.
+ */
+const annuler = (id: number, notifier = true) =>
+  appeler<RDVJSON>({ methode: "POST", chemin: `/rdv/${id}/annuler`, query: notifier ? undefined : { notifier: false } });
 
 /** Saisie équivalente à un RDV existant (pour pouvoir le remettre à l'identique). */
 export function saisieDepuisRdv(r: RendezVous, patientIds = r.patient ? [r.patient.id] : []): SaisieRdv {
@@ -116,7 +121,7 @@ function etapeCreation(s: SaisieRdv, patientId: number | null): Etape {
       id = r.id;
       return r;
     },
-    defaire: async () => (id !== null ? annuler(id) : undefined),
+    defaire: async () => (id !== null ? annuler(id, false) : undefined),
   };
 }
 

@@ -25,10 +25,20 @@ export function useProfils() {
         await comptesApi.modifierProfil(id, s);
         await recharger();
       },
+      /** Bouton « Apte / Inapte » de l'agenda d'un patient (soignants). */
+      changerAptitude: async (id: number, apte: boolean) => {
+        await comptesApi.changerAptitude(id, apte);
+        await queryClient.invalidateQueries({ queryKey: ["patients"] });
+      },
+      /** Description de la pathologie / état, depuis la fiche patient. */
+      modifierDescriptionEtat: async (id: number, texte: string) => {
+        await comptesApi.modifierDescriptionEtat(id, texte);
+        await queryClient.invalidateQueries({ queryKey: ["patients"] });
+      },
       /** Ne recharge pas : l'appelant le fait (après avoir quitté la fiche supprimée). */
       supprimer: (id: number) => comptesApi.supprimerProfil(id),
       recharger,
     }),
-    [recharger],
+    [recharger, queryClient],
   );
 }

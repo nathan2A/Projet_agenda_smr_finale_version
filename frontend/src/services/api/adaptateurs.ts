@@ -7,6 +7,7 @@ import type {
   Chambre,
   Conflit,
   Lieu,
+  NotificationAnnulation,
   Patient,
   RendezVous,
   RoleBackend,
@@ -22,6 +23,7 @@ import type {
   ConflitJSON,
   LieuJSON,
   MoiJSON,
+  NotificationJSON,
   PatientJSON,
   RDVCreationJSON,
   RDVJSON,
@@ -51,9 +53,18 @@ export const versPatient = (p: PatientJSON): Patient => ({
   dateArrivee: p.date_arrivee,
   dateDepartPrevue: p.date_depart_prevue,
   chambre: p.chambre ? versChambre(p.chambre) : null,
+  apte: p.apte !== false, // absent (ancien backend) : apte
+  descriptionEtat: vide(p.description_etat),
   dateNaissance: vide(p.date_naissance),
   email: vide(p.email),
   telephone: vide(p.telephone),
+});
+
+export const versNotification = (n: NotificationJSON): NotificationAnnulation => ({
+  id: n.id,
+  message: n.message,
+  creeeLe: n.creee_le,
+  rdv: n.rdv ? { id: n.rdv.id, debut: n.rdv.debut, fin: n.rdv.fin, type: versTypeRdv(n.rdv.type) } : null,
 });
 
 export const versSoignant = (s: SoignantJSON): Soignant => ({

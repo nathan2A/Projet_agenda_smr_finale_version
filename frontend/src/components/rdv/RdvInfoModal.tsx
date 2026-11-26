@@ -3,7 +3,9 @@
  * type avec le titre et l'heure, puis le détail. « Modifier le RDV » n'apparaît
  * que pour les profils autorisés à modifier.
  */
+import { Fragment, type ReactNode } from "react";
 import { Modal } from "@/components/ui/Modal";
+import { useInaptes } from "@/hooks/useAptitude";
 import { couleurRdv } from "@/theme/couleursRdv";
 import type { RendezVous } from "@/types";
 import { depuisIso, jourCourtEtDate, plageHoraire } from "@/utils/dates";
@@ -26,11 +28,21 @@ export function RdvInfoModal({ rdv, patientsDuGroupe, onFermer, onModifier }: Pr
       ? `à planifier (${Math.round((fin.getTime() - debut.getTime()) / 60000)} min)`
       : plageHoraire(debut, fin);
   const patients = patientsDuGroupe?.length ? patientsDuGroupe : rdv.patient ? [formatNom(rdv.patient)] : [];
-  const lignes: [string, string][] = [
+  // Patient « Inapte » (vue soignant) : nom en rouge
+  const { nomInapte } = useInaptes();
+  const listePatients: ReactNode = patients.length
+    ? patients.map((nom, i) => (
+        <Fragment key={nom}>
+          {i > 0 && ", "}
+          <span className={nomInapte(nom) ? "font-medium text-inapte" : undefined}>{nom}</span>
+        </Fragment>
+      ))
+    : formatNoms([]);
+  const lignes: [string, ReactNode][] = [
     ["Horaire", horaire],
     ["Lieu", rdv.lieu.libelle],
     ["Soignant(s)", rdv.soignants.length ? rdv.soignants.map((s) => `${formatNom(s)} (${s.profession})`).join(", ") : "Aucun"],
-    ["Patients(s)", patients.length ? patients.join(", ") : formatNoms([])],
+    ["Patients(s)", listePatients],
     ["Date", jourCourtEtDate(debut)],
     ["Préparation antérieure", rdv.preparation || "Aucune"],
   ];

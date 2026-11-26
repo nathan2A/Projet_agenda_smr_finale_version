@@ -20,10 +20,11 @@ export const useChambres = (actif = true) =>
   useQuery({ queryKey: ["chambres"], queryFn: referentielApi.listerChambres, staleTime: LONG, refetchInterval: false, enabled: actif });
 
 /** Chambres et patients présents un jour donné (« 2026-10-22 »). */
-export const useOccupation = (jour: string) =>
+export const useOccupation = (jour: string, actif = true) =>
   useQuery({
     queryKey: ["plan", jour],
     queryFn: () => planApi.occupationDuJour(jour),
     refetchInterval: POLLING_MS,
     placeholderData: keepPreviousData, // pas d'écran vide en changeant de jour
+    enabled: actif,
   });

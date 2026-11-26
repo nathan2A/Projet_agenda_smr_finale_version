@@ -16,6 +16,7 @@ import { PageProfil } from "@/pages/PageProfil";
 import { PageUnite } from "@/pages/PageUnite";
 import { PageConnexion } from "@/pages/PageConnexion";
 import { PageErreur } from "@/pages/PageErreur";
+import { PageEnDeveloppement } from "@/pages/PageEnDeveloppement";
 
 /** Écrans réservés aux personnes connectées. */
 function Protege() {
@@ -94,6 +95,18 @@ export const router = createBrowserRouter(
             path: "/unites/:numero",
             // key : repart d'un état propre en passant de l'Unité 0 à l'Unité 1
             element: <RoleRequis roles={["soignant"]}><PageUniteCle /></RoleRequis>,
+          },
+          {
+            path: "/hdj",
+            // Hôpital de Jour : comme une unité, pour les patients sans chambre
+            element: <RoleRequis roles={["soignant"]}><PageUnite key="hdj" hdj /></RoleRequis>,
+          },
+          // Onglets pas encore développés
+          { path: "/activite", element: <PageEnDeveloppement key="activite" titre="Activité" /> },
+          { path: "/menu", element: <PageEnDeveloppement key="menu" titre="Menu" /> },
+          {
+            path: "/signaler-bug",
+            element: <RoleRequis roles={["soignant"]}><PageEnDeveloppement key="bug" titre="Signaler un bug" /></RoleRequis>,
           },
         ],
       },

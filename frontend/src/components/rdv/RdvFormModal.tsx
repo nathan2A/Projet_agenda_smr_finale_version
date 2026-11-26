@@ -11,6 +11,10 @@
  * avec seulement un jour et une durée ; le solveur choisit l'heure au prochain
  * « Synchroniser ». Décocher la case redonne un horaire fixe.
  *
+ * Patient « Inapte » (soignants) : la case « Le patient est aujourd'hui inapte
+ * à la pratique » s'affiche et doit être cochée pour valider (le RDV reste
+ * possible).
+ *
  * Mode patient : le patient ajoute ou modifie une visite ou un RDV extérieur
  * pour lui-même (lieu « Extérieur » proposé pour un RDV extérieur).
  * Nom RDV = Visite, Soignant(s) = Aucun et Patient = lui-même sont imposés ;
@@ -26,6 +30,7 @@ import type { PatientResume, RendezVous, SaisieRdv, TypeRdv } from "@/types";
 import { depuisIso, plageHoraire } from "@/utils/dates";
 import { formatNom } from "@/utils/noms";
 import { SelectPersonnes } from "./SelectPersonnes";
+import { CaseInapte } from "./AlerteInapte";
 
 interface Props {
   mode: "creation" | "modification";
@@ -108,6 +113,14 @@ export function RdvFormModal({ mode, initiale, original, onValider, onSupprimer,
   const [erreurs, setErreurs] = useState<string[]>([]);
   const [envoi, setEnvoi] = useState(false);
   const [confirmerSuppression, setConfirmerSuppression] = useState(false);
+  // Patients « Inapte » parmi les patients choisis (soignants uniquement)
+  const inaptes = useMemo(
+    () => (modePatient ? [] : (patients.data ?? []).filter((p) => !p.apte && patientIds.includes(p.id)).map((p) => formatNom(p))),
+    [modePatient, patients.data, patientIds],
+  );
+  // La case est à recocher si la liste des patients inaptes change
+  const [inapteCochePour, setInapteCochePour] = useState<string | null>(null);
+  const inapteCoche = inaptes.length > 0 && inapteCochePour === inaptes.join("|");
 
   const typesTries = useMemo(() => [...(types.data ?? [])].sort((a, b) => rangType(a) - rangType(b) || a.libelle.localeCompare(b.libelle)), [types.data]);
   const typeChoisi = typesTries.find((t) => String(t.id) === typeId);
@@ -160,7 +173,7 @@ export function RdvFormModal({ mode, initiale, original, onValider, onSupprimer,
     () =>
       [...(patients.data ?? [])]
         .sort((a, b) => (a.chambre?.numero ?? 9999) - (b.chambre?.numero ?? 9999) || formatNom(a).localeCompare(formatNom(b)))
-        .map((p) => ({ id: p.id, libelle: formatNom(p), detail: p.chambre ? `ch. ${p.chambre.numero}` : undefined })),
+        .map((p) => ({ id: p.id, libelle: formatNom(p), detail: p.chambre ? `ch. ${p.chambre.numero}` : undefined, alerte: !p.apte })),
     [patients.data],
   );
 
@@ -177,6 +190,7 @@ export function RdvFormModal({ mode, initiale, original, onValider, onSupprimer,
     else if (minutes(heureFin) <= minutes(heureDebut)) e.push("L'heure de fin doit être après l'heure de début.");
     if (!lieuId) e.push("Choisissez le lieu.");
     if (!soignantIds.length && !patientIds.length) e.push("Choisissez au moins un patient ou un soignant.");
+    if (inaptes.length && !inapteCoche) e.push("Cochez « Le patient est aujourd'hui inapte à la pratique » pour valider.");
     setErreurs(e);
     if (e.length) return;
     setEnvoi(true);
@@ -407,6 +421,15 @@ export function RdvFormModal({ mode, initiale, original, onValider, onSupprimer,
             <input id={ids.prep} className="champ-rdv min-w-0 flex-1" value={preparation} onChange={(e) => setPreparation(e.target.value)} />
           </Ligne>
 
+          {inaptes.length > 0 && (
+            <CaseInapte
+              noms={inaptes}
+              coche={inapteCoche}
+              onChange={(v) => setInapteCochePour(v ? inaptes.join("|") : null)}
+              erreur={erreurs.length > 0 && !inapteCoche}
+            />
+          )}
+
           {erreurs.length > 0 && (
             <ul role="alert" className="!mt-[0.8rem] list-disc pl-[1.2rem] text-[0.95rem] text-erreur">
               {erreurs.map((e) => (
@@ -416,12 +439,12 @@ export function RdvFormModal({ mode, initiale, original, onValider, onSupprimer,
           )}
 
           {mode === "creation" ? (
-            <button type="submit" disabled={envoi} className="!mt-[1.2rem] -ml-[0.9rem] text-[2.2rem] leading-none text-valider underline disabled:opacity-50">
+            <button type="submit" disabled={envoi || (inaptes.length > 0 && !inapteCoche)} className="!mt-[1.2rem] -ml-[0.9rem] text-[2.2rem] leading-none text-valider underline disabled:opacity-50">
               {envoi ? "Enregistrement…" : "Valider le RDV"}
             </button>
           ) : (
             <div className="!mt-[1.2rem] -ml-[0.9rem] flex items-baseline justify-between gap-[1rem]">
-              <button type="submit" disabled={envoi} className="text-[1.45rem] text-valider underline disabled:opacity-50">
+              <button type="submit" disabled={envoi || (inaptes.length > 0 && !inapteCoche)} className="text-[1.45rem] text-valider underline disabled:opacity-50">
                 {envoi ? "Enregistrement…" : "Valider les modifications"}
               </button>
               {onSupprimer &&

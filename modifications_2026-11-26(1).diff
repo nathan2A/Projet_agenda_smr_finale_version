@@ -1,0 +1,2030 @@
+diff --git a/alembic/versions/8e4a2c6d9f15_aptitude_description_notifications.py b/alembic/versions/8e4a2c6d9f15_aptitude_description_notifications.py
+new file mode 100644
+index 0000000..aeb35fd
+--- /dev/null
++++ b/alembic/versions/8e4a2c6d9f15_aptitude_description_notifications.py
+@@ -0,0 +1,59 @@
++"""aptitude et description du patient, annulation tracée, notifications
++
++- patients : apte (vrai par défaut) et description_etat (texte facultatif),
++  réservés aux soignants.
++- rdv : annule_par_id (personne qui a annulé le RDV).
++- notifications : messages affichés en pop-up à leur destinataire
++  (ex. « Ce RDV a été annulé par QUINET Marc »).
++
++Revision ID: 8e4a2c6d9f15
++Revises: 5b2e8f4c1a37
++Create Date: 2026-11-26 12:00:00
++
++"""
++from typing import Sequence, Union
++
++from alembic import op
++import sqlalchemy as sa
++
++
++# revision identifiers, used by Alembic.
++revision: str = '8e4a2c6d9f15'
++down_revision: Union[str, Sequence[str], None] = '5b2e8f4c1a37'
++branch_labels: Union[str, Sequence[str], None] = None
++depends_on: Union[str, Sequence[str], None] = None
++
++
++def upgrade() -> None:
++    """Upgrade schema."""
++    op.add_column(
++        'patients',
++        sa.Column('apte', sa.Boolean(), nullable=False, server_default=sa.text('true')),
++    )
++    op.add_column('patients', sa.Column('description_etat', sa.Text(), nullable=True))
++
++    op.add_column('rdv', sa.Column('annule_par_id', sa.Integer(), nullable=True))
++    op.create_foreign_key(
++        'fk_rdv_annule_par_id_utilisateurs', 'rdv', 'utilisateurs', ['annule_par_id'], ['id']
++    )
++
++    op.create_table(
++        'notifications',
++        sa.Column('id', sa.Integer(), primary_key=True),
++        sa.Column('destinataire_id', sa.Integer(), sa.ForeignKey('utilisateurs.id'), nullable=False),
++        sa.Column('message', sa.Text(), nullable=False),
++        sa.Column('rdv_id', sa.Integer(), sa.ForeignKey('rdv.id', ondelete='CASCADE'), nullable=True),
++        sa.Column('creee_le', sa.DateTime(), nullable=False),
++        sa.Column('lue', sa.Boolean(), nullable=False, server_default=sa.text('false')),
++    )
++    op.create_index('ix_notifications_destinataire_id', 'notifications', ['destinataire_id'])
++
++
++def downgrade() -> None:
++    """Downgrade schema."""
++    op.drop_index('ix_notifications_destinataire_id', table_name='notifications')
++    op.drop_table('notifications')
++    op.drop_constraint('fk_rdv_annule_par_id_utilisateurs', 'rdv', type_='foreignkey')
++    op.drop_column('rdv', 'annule_par_id')
++    op.drop_column('patients', 'description_etat')
++    op.drop_column('patients', 'apte')
+diff --git a/app/main.py b/app/main.py
+index 8fc1644..f956439 100644
+--- a/app/main.py
++++ b/app/main.py
+@@ -4,7 +4,7 @@ de rendez-vous et de référentiel.
+ """
+ 
+ from fastapi import FastAPI
+-from app.routers import referentiel, rdv, auth, comptes, plan, synchronisation
++from app.routers import referentiel, rdv, auth, comptes, plan, synchronisation, notifications
+ 
+ app = FastAPI()
+ app.include_router(referentiel.router)
+@@ -13,6 +13,7 @@ app.include_router(auth.router)
+ app.include_router(comptes.router)
+ app.include_router(plan.router)
+ app.include_router(synchronisation.router)
++app.include_router(notifications.router)
+ 
+ @app.get("/")
+ def accueil():
+diff --git a/app/models.py b/app/models.py
+index 4e36b47..5e0abff 100644
+--- a/app/models.py
++++ b/app/models.py
+@@ -258,6 +258,13 @@ class Patient(Utilisateur):
+     chambre_id = Column(Integer, ForeignKey("chambres.id"), nullable=True)
+     # Patient autonome (utilisé par la planification)
+     autonome = Column(Boolean, nullable=False, default=False)
++    # Apte à la pratique (bouton « Apte / Inapte » des soignants). Reste
++    # « Inapte » tant qu'un soignant ne le remet pas « Apte ».
++    # Jamais montré au patient lui-même.
++    apte = Column(Boolean, nullable=False, default=True, server_default="true")
++    # Description de la pathologie / état du patient, visible et modifiable
++    # par les soignants uniquement.
++    description_etat = Column(Text, nullable=True)
+ 
+     # Permet à SQLAlchemy d'identifier un patient
+     __mapper_args__ = {"polymorphic_identity": ROLE_PATIENT}
+@@ -454,6 +461,8 @@ class RDV(Base):
+     type_id = Column(Integer, ForeignKey("types_rdv.id"), nullable=False)
+     # Lieu où se déroule l'intervention
+     lieu_id = Column(Integer, ForeignKey("lieux.id"), nullable=False)
++    # Personne qui a annulé le RDV (vide tant qu'il n'est pas annulé)
++    annule_par_id = Column(Integer, ForeignKey("utilisateurs.id"), nullable=True)
+ 
+ 
+     # --------------------------------------------------------------------------
+@@ -463,6 +472,8 @@ class RDV(Base):
+     # Accès à l'utilisateur créateur du rendez-vous
+     # Exemple : rdv.createur.nom
+     createur = relationship("Utilisateur", foreign_keys=[createur_id])
++    # Personne qui a annulé le rendez-vous (None s'il n'est pas annulé)
++    annule_par = relationship("Utilisateur", foreign_keys=[annule_par_id])
+     # Accès aux soignants qui réalisent l'intervention (liste, éventuellement vide)
+     # Exemple : [s.nom for s in rdv.soignants]
+     soignants = relationship(
+@@ -479,3 +490,32 @@ class RDV(Base):
+     # Accès au lieu d'intervention
+     # Exemple : rdv.lieu.libelle
+     lieu = relationship("Lieu", back_populates="rdvs")
++
++
++# --------------------------------------------------------------------------
++# Notifications
++# --------------------------------------------------------------------------
++
++class Notification(Base):
++    """
++    Message destiné à un utilisateur, affiché dans un pop-up à sa prochaine
++    connexion ou actualisation (ex. « Ce RDV a été annulé par QUINET Marc »).
++    Il disparaît quand l'utilisateur le marque comme lu (« J'ai compris »).
++    """
++
++    __tablename__ = "notifications"
++
++    id = Column(Integer, primary_key=True)
++    # Personne qui doit voir le message
++    destinataire_id = Column(Integer, ForeignKey("utilisateurs.id"), nullable=False, index=True)
++    # Texte affiché tel quel
++    message = Column(Text, nullable=False)
++    # RDV concerné (facultatif)
++    rdv_id = Column(Integer, ForeignKey("rdv.id", ondelete="CASCADE"), nullable=True)
++    # Date de création
++    creee_le = Column(DateTime, nullable=False)
++    # Vrai une fois le pop-up fermé par le destinataire
++    lue = Column(Boolean, nullable=False, default=False, server_default="false")
++
++    destinataire = relationship("Utilisateur", foreign_keys=[destinataire_id])
++    rdv = relationship("RDV")
+diff --git a/app/routers/comptes.py b/app/routers/comptes.py
+index 1ce4278..49215c0 100644
+--- a/app/routers/comptes.py
++++ b/app/routers/comptes.py
+@@ -33,8 +33,8 @@ router = APIRouter(
+     dependencies=[Depends(soignant_connecte)],
+ )
+ 
+-CHAMPS_OBLIGATOIRES = ("login", "nom", "prenom", "mot_de_passe", "profession", "date_arrivee")
+-CHAMPS_PATIENT = ("date_arrivee", "date_depart_prevue", "chambre_id")
++CHAMPS_OBLIGATOIRES = ("login", "nom", "prenom", "mot_de_passe", "profession", "date_arrivee", "apte")
++CHAMPS_PATIENT = ("date_arrivee", "date_depart_prevue", "chambre_id", "apte", "description_etat")
+ 
+ 
+ def _utilisateur_ou_404(db: Session, utilisateur_id: int) -> m.Utilisateur:
+@@ -133,6 +133,7 @@ def creer_utilisateur(donnees: schemas.CompteCreation, db: Session = Depends(get
+             date_arrivee=donnees.date_arrivee,
+             date_depart_prevue=donnees.date_depart_prevue,
+             chambre_id=donnees.chambre_id,
++            description_etat=donnees.description_etat,
+         )
+     elif donnees.role == "administrateur":
+         compte = m.Administrateur(**commun, profession=donnees.profession)
+@@ -160,7 +161,8 @@ def modifier_utilisateur(
+     changements.pop("profession", None) if isinstance(compte, m.Patient) else None
+     if isinstance(compte, m.Soignant) and any(changements.get(c) is not None for c in CHAMPS_PATIENT):
+         raise HTTPException(
+-            status_code=422, detail="Dates et chambre ne concernent que les patients."
++            status_code=422,
++            detail="Dates, chambre, aptitude et description de l'état ne concernent que les patients.",
+         )
+     if isinstance(compte, m.Soignant):
+         for c in CHAMPS_PATIENT:
+diff --git a/app/routers/notifications.py b/app/routers/notifications.py
+new file mode 100644
+index 0000000..323775b
+--- /dev/null
++++ b/app/routers/notifications.py
+@@ -0,0 +1,45 @@
++"""
++Notifications de la personne connectée (patient ou soignant).
++
++Aujourd'hui : « Ce RDV a été annulé par NOM Prénom. », créées par
++POST /rdv/{id}/annuler. L'interface les affiche en pop-up à la connexion et à
++chaque actualisation, jusqu'à ce que la personne clique sur « J'ai compris ».
++"""
++
++from fastapi import APIRouter, Depends, HTTPException
++from sqlalchemy import select
++from sqlalchemy.orm import Session, joinedload
++
++from app import models as m
++from app import schemas
++from app.deps import get_db, utilisateur_courant
++
++router = APIRouter(prefix="/notifications", tags=["Notifications"])
++
++
++@router.get("", response_model=list[schemas.NotificationOut])
++def mes_notifications(
++    db: Session = Depends(get_db),
++    utilisateur: m.Utilisateur = Depends(utilisateur_courant),
++):
++    """Les notifications non lues de la personne connectée, des plus anciennes aux plus récentes."""
++    return db.scalars(
++        select(m.Notification)
++        .options(joinedload(m.Notification.rdv).joinedload(m.RDV.type))
++        .where(m.Notification.destinataire_id == utilisateur.id, m.Notification.lue.is_(False))
++        .order_by(m.Notification.creee_le, m.Notification.id)
++    ).all()
++
++
++@router.post("/{notification_id}/lue", status_code=204)
++def marquer_lue(
++    notification_id: int,
++    db: Session = Depends(get_db),
++    utilisateur: m.Utilisateur = Depends(utilisateur_courant),
++):
++    """Marque une notification comme lue (elle ne s'affiche plus)."""
++    notification = db.get(m.Notification, notification_id)
++    if notification is None or notification.destinataire_id != utilisateur.id:
++        raise HTTPException(status_code=404, detail=f"Notification {notification_id} introuvable.")
++    notification.lue = True
++    db.commit()
+diff --git a/app/routers/rdv.py b/app/routers/rdv.py
+index 54aa51b..b938973 100644
+--- a/app/routers/rdv.py
++++ b/app/routers/rdv.py
+@@ -16,6 +16,10 @@ Droits :
+ Conflits : après une création ou une modification, la réponse contient la liste
+ des conflits détectés (app/conflits.py). Ce sont des avertissements : le RDV est
+ enregistré, l'interface demande à l'utilisateur de continuer ou d'annuler.
++
++Annulation : le patient et les soignants du RDV (sauf la personne qui annule)
++reçoivent une notification « Ce RDV a été annulé par NOM Prénom. »
++(voir app/routers/notifications.py).
+ """
+ 
+ import unicodedata
+@@ -28,6 +32,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
+ 
+ from app import conflits
+ from app import models as m
++from app.conflits import nom_affiche
+ from app import schemas
+ from app.deps import get_db, soignant_connecte, utilisateur_courant
+ 
+@@ -238,6 +243,14 @@ def modifier_rdv(
+             status_code=422, detail="Choisissez au moins un patient ou un soignant."
+         )
+ 
++    if rdv.statut == m.STATUT_ANNULE and changements.get("statut") not in (None, m.STATUT_ANNULE):
++        # RDV rétabli (ex. retour arrière de l'interface) : l'annulation n'a plus
++        # lieu d'être, ses notifications encore non lues sont retirées.
++        rdv.annule_par_id = None
++        db.query(m.Notification).filter(
++            m.Notification.rdv_id == rdv.id, m.Notification.lue.is_(False)
++        ).delete(synchronize_session=False)
++
+     for champ, valeur in changements.items():
+         setattr(rdv, champ, valeur)
+     if nouveaux_soignants is not None:
+@@ -246,20 +259,49 @@ def modifier_rdv(
+     return _reponse(db, rdv_id, avec_conflits=True)
+ 
+ 
++def _notifier_annulation(db: Session, rdv: m.RDV, auteur: m.Utilisateur):
++    """« Ce RDV a été annulé par NOM Prénom. » pour le patient et les soignants
++    du RDV, sauf la personne qui annule."""
++    destinataires = {s.id for s in rdv.soignants if s.actif}
++    if rdv.patient is not None and rdv.patient.actif:
++        destinataires.add(rdv.patient.id)
++    destinataires.discard(auteur.id)
++    maintenant = datetime.now()
++    for destinataire_id in sorted(destinataires):
++        db.add(
++            m.Notification(
++                destinataire_id=destinataire_id,
++                message=f"Ce RDV a été annulé par {nom_affiche(auteur)}.",
++                rdv_id=rdv.id,
++                creee_le=maintenant,
++            )
++        )
++
++
+ @router.post("/{rdv_id}/annuler", response_model=schemas.RDVOut)
+ def annuler_rdv(
+     rdv_id: int,
++    notifier: bool = Query(
++        True,
++        description="Prévenir le patient et les soignants du RDV (false : retour arrière de l'interface)",
++    ),
+     db: Session = Depends(get_db),
+     utilisateur: m.Utilisateur = Depends(utilisateur_courant),
+ ):
+     """Annule un RDV : on change son statut, on ne le supprime jamais.
+ 
+     Soignant : tout RDV. Patient : seulement les visites qu'il a créées.
++    Le patient et les soignants concernés sont prévenus (sauf si notifier=false).
+     """
+     rdv = _rdv_ou_404(db, rdv_id)
+     if isinstance(utilisateur, m.Patient) and not _patient_peut_gerer(utilisateur, rdv):
+         raise HTTPException(status_code=403, detail="Vous ne pouvez annuler que les visites que vous avez ajoutées.")
++    deja_annule = rdv.statut == m.STATUT_ANNULE
+     rdv.statut = m.STATUT_ANNULE
++    if not deja_annule:
++        rdv.annule_par_id = utilisateur.id
++        if notifier:
++            _notifier_annulation(db, rdv, utilisateur)
+     db.commit()
+     return _reponse(db, rdv_id, avec_conflits=False)
+ 
+diff --git a/app/schemas.py b/app/schemas.py
+index bd0e704..fdffe07 100644
+--- a/app/schemas.py
++++ b/app/schemas.py
+@@ -268,6 +268,12 @@ class PatientOut(PatientResume):
+     email: Optional[str] = None
+     telephone: Optional[str] = None
+ 
++    # Réservé aux soignants (GET /patients) ; jamais dans MoiOut
++    # Apte à la pratique (bouton « Apte / Inapte »)
++    apte: bool = True
++    # Description de la pathologie / état du patient
++    description_etat: Optional[str] = None
++
+ 
+ # --------------------------------------------------------------------------
+ # Schémas de sortie d'un rendez-vous
+@@ -479,6 +485,9 @@ class UtilisateurOut(Schema):
+     email: Optional[str] = None
+     telephone: Optional[str] = None
+     actif: bool = True
++    # Patient uniquement (vides / vrai pour un soignant)
++    apte: bool = True
++    description_etat: Optional[str] = None
+ 
+ 
+ def _email_valide(valeur: Optional[str]) -> Optional[str]:
+@@ -508,6 +517,8 @@ class CompteCreation(Schema):
+     date_arrivee: Optional[date] = None
+     date_depart_prevue: Optional[date] = None
+     chambre_id: Optional[int] = None
++    # Patient : description de la pathologie / état (soignants uniquement)
++    description_etat: Optional[str] = None
+     # Coordonnées (facultatives)
+     date_naissance: Optional[date] = None
+     email: Optional[str] = None
+@@ -518,6 +529,11 @@ class CompteCreation(Schema):
+     def login_propre(cls, valeur):
+         return valeur.strip().lower()
+ 
++    @field_validator("description_etat")
++    @classmethod
++    def description_propre(cls, valeur):
++        return _texte_ou_none(valeur)
++
+     @field_validator("email")
+     @classmethod
+     def email_ok(cls, valeur):
+@@ -540,6 +556,8 @@ class CompteCreation(Schema):
+                 raise ValueError("La profession est obligatoire pour un soignant ou un administrateur.")
+             if self.date_arrivee or self.date_depart_prevue or self.chambre_id is not None:
+                 raise ValueError("Dates et chambre ne concernent que les patients.")
++            if self.description_etat:
++                raise ValueError("La description de l'état ne concerne que les patients.")
+         else:
+             if self.date_arrivee is None:
+                 raise ValueError("La date d'arrivée est obligatoire pour un patient.")
+@@ -561,6 +579,9 @@ class CompteModification(Schema):
+     date_arrivee: Optional[date] = None
+     date_depart_prevue: Optional[date] = None
+     chambre_id: Optional[int] = None
++    # Patient uniquement : aptitude (bouton « Apte / Inapte ») et description de l'état
++    apte: Optional[bool] = None
++    description_etat: Optional[str] = None
+     date_naissance: Optional[date] = None
+     email: Optional[str] = None
+     telephone: Optional[str] = Field(None, max_length=30)
+@@ -570,6 +591,11 @@ class CompteModification(Schema):
+     def login_propre(cls, valeur):
+         return valeur.strip().lower() if valeur else valeur
+ 
++    @field_validator("description_etat")
++    @classmethod
++    def description_propre(cls, valeur):
++        return _texte_ou_none(valeur)
++
+     @field_validator("email")
+     @classmethod
+     def email_ok(cls, valeur):
+@@ -620,6 +646,25 @@ class MotDePasseChangement(Schema):
+         return _mot_de_passe_valide(valeur)
+ 
+ 
++# --------------------------------------------------------------------------
++# Notifications (pop-up « Ce RDV a été annulé par … »)
++# --------------------------------------------------------------------------
++
++class NotificationRdv(Schema):
++    """Rappel du RDV concerné, pour l'afficher dans le pop-up."""
++    id: int
++    debut: datetime
++    fin: datetime
++    type: TypeRDVOut
++
++
++class NotificationOut(Schema):
++    id: int
++    message: str
++    creee_le: datetime
++    rdv: Optional[NotificationRdv] = None
++
++
+ # --------------------------------------------------------------------------
+ # Plan du service : "qui est où"
+ # --------------------------------------------------------------------------
+diff --git a/docs/CHANGEMENTS_2026-11-26.md b/docs/CHANGEMENTS_2026-11-26.md
+new file mode 100644
+index 0000000..2c87212
+--- /dev/null
++++ b/docs/CHANGEMENTS_2026-11-26.md
+@@ -0,0 +1,62 @@
++# Changements du 26/11/2026 : Apte / Inapte, HDJ, description de l'état, annulations
++
++À lire par toute l'équipe. **Une migration est à appliquer** (voir « À faire après le pull »).
++
++## À faire après le pull
++
++```bash
++docker compose up -d          # PostgreSQL
++alembic upgrade head          # nouvelle migration 8e4a2c6d9f15
++```
++
++Puis relancer le backend (`uvicorn app.main:app --reload`) et le frontend (`cd frontend && npm run dev`).
++
++## Backend
++
++### Base de données (migration `8e4a2c6d9f15_aptitude_description_notifications`)
++- Table `patients` :
++  - `apte` (booléen, vrai par défaut) : bouton « Apte / Inapte » des soignants ;
++  - `description_etat` (texte, facultatif) : description de la pathologie / état du patient.
++- Table `rdv` : `annule_par_id` (personne qui a annulé le RDV).
++- Nouvelle table `notifications` (`destinataire_id`, `message`, `rdv_id`, `creee_le`, `lue`).
++- `seed.py` vide aussi la table `notifications`.
++
++### Routes
++- `GET /patients` (soignants) : renvoie aussi `apte` et `description_etat`.
++  **`GET /auth/moi` ne les renvoie pas** : un patient ne voit jamais ces informations.
++- `POST /utilisateurs` : `description_etat` (patient uniquement).
++- `PATCH /utilisateurs/{id}` : `apte` et `description_etat` (patient uniquement ; 422 pour un soignant).
++- `POST /rdv/{id}/annuler` :
++  - enregistre `annule_par_id` ;
++  - crée une notification « Ce RDV a été annulé par NOM Prénom. » pour le patient et les soignants
++    du RDV, **sauf la personne qui annule** ;
++  - `?notifier=false` : pas de notification (utilisé par le retour arrière automatique de l'interface).
++- `PATCH /rdv/{id}` : un RDV annulé remis à un autre statut (retour arrière) perd ses notifications non lues.
++- Nouveau routeur `app/routers/notifications.py` :
++  - `GET /notifications` : notifications non lues de la personne connectée ;
++  - `POST /notifications/{id}/lue` : « J'ai compris » (204).
++
++## Frontend
++
++- **Bouton « Apte » / « Inapte »** (maquette 28) : en haut de l'agenda d'un patient vu par un soignant,
++  avec le bloc **« Activité »** (page « En cours de développement »). Un clic bascule l'état ;
++  le patient reste Inapte jusqu'à ce qu'un soignant le remette Apte. Absent de l'agenda vu par le patient.
++- **Patient Inapte** (vues soignant uniquement) : nom en rouge dans l'en-tête de son agenda, sa fiche,
++  le pop-up d'information d'un RDV, la liste « À planifier » et la liste des patients du pop-up RDV ;
++  bloc rouge dans l'Annuaire ; ligne teintée de rouge dans Unité 0 / Unité 1 / HDJ.
++- **Case « Le patient est aujourd'hui inapte à la pratique »** : à cocher pour valider un RDV d'un patient
++  inapte, dans « Nouveau RDV », « Modifier le RDV » et au glisser-déposer (pop-up « Patient inapte »).
++  Elle n'empêche pas de planifier.
++- **Onglet « HDJ »** (« Hôpital de Jour » menu déplié), sous U0 et U1, route `/hdj` : même écran que les
++  unités, une ligne par patient présent sans chambre. Les patients créés avec « Aucune (hôpital de jour) »
++  y apparaissent (et dans l'Annuaire, section renommée « Hôpital de Jour », sous les Unités 0 et 1).
++- **Onglets non développés** : « Activité », « Menu », « Signaler un bug » mènent à l'écran
++  « Non développé / Cette page est en cours de développement » (`/activite`, `/menu`, `/signaler-bug`).
++- **Description de la pathologie / état du patient** : dans le formulaire de création et de modification
++  d'un profil patient, et sur la fiche patient (« Modifier la description » sur place). Soignants uniquement.
++- **Pop-up « Ce RDV a été annulé par … »** : à la connexion et à chaque actualisation, jusqu'à
++  « J'ai compris ». Il rappelle le type, la date et l'horaire du RDV.
++- **Mode mock** : gère tout cela ; deux patients HDJ ajoutés aux données fictives (LE GOFF Bernard, COLIN Odile).
++
++Nouveaux fichiers : `hooks/useAptitude.ts`, `components/rdv/AlerteInapte.tsx`,
++`components/ui/PopupAnnulations.tsx`, `pages/PageEnDeveloppement.tsx`, `services/api/notifications.ts`.
+diff --git a/frontend/src/app/router.tsx b/frontend/src/app/router.tsx
+index dca0b69..4118fef 100644
+--- a/frontend/src/app/router.tsx
++++ b/frontend/src/app/router.tsx
+@@ -16,6 +16,7 @@ import { PageProfil } from "@/pages/PageProfil";
+ import { PageUnite } from "@/pages/PageUnite";
+ import { PageConnexion } from "@/pages/PageConnexion";
+ import { PageErreur } from "@/pages/PageErreur";
++import { PageEnDeveloppement } from "@/pages/PageEnDeveloppement";
+ 
+ /** Écrans réservés aux personnes connectées. */
+ function Protege() {
+@@ -95,6 +96,18 @@ export const router = createBrowserRouter(
+             // key : repart d'un état propre en passant de l'Unité 0 à l'Unité 1
+             element: <RoleRequis roles={["soignant"]}><PageUniteCle /></RoleRequis>,
+           },
++          {
++            path: "/hdj",
++            // Hôpital de Jour : comme une unité, pour les patients sans chambre
++            element: <RoleRequis roles={["soignant"]}><PageUnite key="hdj" hdj /></RoleRequis>,
++          },
++          // Onglets pas encore développés
++          { path: "/activite", element: <PageEnDeveloppement key="activite" titre="Activité" /> },
++          { path: "/menu", element: <PageEnDeveloppement key="menu" titre="Menu" /> },
++          {
++            path: "/signaler-bug",
++            element: <RoleRequis roles={["soignant"]}><PageEnDeveloppement key="bug" titre="Signaler un bug" /></RoleRequis>,
++          },
+         ],
+       },
+     ],
+diff --git a/frontend/src/components/layout/AppLayout.tsx b/frontend/src/components/layout/AppLayout.tsx
+index 3b34cf9..aed936c 100644
+--- a/frontend/src/components/layout/AppLayout.tsx
++++ b/frontend/src/components/layout/AppLayout.tsx
+@@ -1,6 +1,7 @@
+ /**
+  * Gabarit commun des écrans connectés : menu latéral à gauche, bouton de
+  * déconnexion en haut à droite (avec « Synchroniser » et la jauge de zoom à côté).
++ * Le pop-up « Ce RDV a été annulé par … » s'affiche par-dessus n'importe quel écran.
+  * Le zoom s'applique à la zone de travail seulement (pas au menu ni à ces boutons).
+  *
+  * Fonctionnement du zoom : toute l'interface est en rem, on agrandit donc la
+@@ -14,6 +15,7 @@ import { Outlet, useNavigate } from "react-router-dom";
+ import { FaPowerOff } from "react-icons/fa6";
+ import { useAuth, useUtilisateur } from "@/hooks/useAuth";
+ import { PopupMessage } from "@/components/ui/PopupMessage";
++import { PopupAnnulations } from "@/components/ui/PopupAnnulations";
+ import { BoutonSynchroniser } from "./BoutonSynchroniser";
+ import { JaugeZoom, useZoom } from "./JaugeZoom";
+ import { Sidebar } from "./Sidebar";
+@@ -57,6 +59,8 @@ export function AppLayout() {
+         <Outlet />
+       </main>
+ 
++      <PopupAnnulations />
++
+       {confirmerDeconnexion && (
+         <PopupMessage variante="deconnexion" titre="Déconnexion" onFermer={() => setConfirmerDeconnexion(false)}>
+           <button
+diff --git a/frontend/src/components/layout/Sidebar.tsx b/frontend/src/components/layout/Sidebar.tsx
+index 769251a..3ffc4be 100644
+--- a/frontend/src/components/layout/Sidebar.tsx
++++ b/frontend/src/components/layout/Sidebar.tsx
+@@ -1,7 +1,8 @@
+ /**
+  * Menu latéral noir (maquettes 01-04) : replié, il n'affiche que les icônes ;
+  * le bouton « burger » le déplie avec les libellés.
+- * Les entrées « prochaine version » sont visibles mais inactives.
++ * Les entrées pas encore développées (Activité, Menu, Signaler un bug) mènent
++ * à l'écran « En cours de développement ».
+  */
+ import type { ReactNode } from "react";
+ import { NavLink } from "react-router-dom";
+@@ -21,8 +22,8 @@ const ENTREES: Record<Role, Entree[]> = {
+   patient: [
+     { libelle: "Agenda", icone: <FaCalendarDays />, vers: "/agenda" },
+     { libelle: "Mon profil", icone: <FaUser />, vers: "/profil" },
+-    { libelle: "Activité", icone: <FaDumbbell className="-rotate-45" /> },
+-    { libelle: "Menu", icone: <FaUtensils /> },
++    { libelle: "Activité", icone: <FaDumbbell className="-rotate-45" />, vers: "/activite" },
++    { libelle: "Menu", icone: <FaUtensils />, vers: "/menu" },
+   ],
+   soignant: [
+     { libelle: "Agenda", icone: <FaCalendarDays />, vers: "/agenda" },
+@@ -30,8 +31,13 @@ const ENTREES: Record<Role, Entree[]> = {
+     { libelle: "Annuaire", icone: <FaUsers />, vers: "/annuaire" },
+     { libelle: "Unité 0", icone: texteUnite(0), vers: "/unites/0" },
+     { libelle: "Unité 1", icone: texteUnite(1), vers: "/unites/1" },
+-    { libelle: "Menu", icone: <FaUtensils /> },
+-    { libelle: "Signaler un bug", icone: <FaBug />, petit: true },
++    {
++      libelle: "Hôpital de Jour",
++      icone: <span className="text-[1.25rem] font-light leading-none tracking-tight">HDJ</span>,
++      vers: "/hdj",
++    },
++    { libelle: "Menu", icone: <FaUtensils />, vers: "/menu" },
++    { libelle: "Signaler un bug", icone: <FaBug />, vers: "/signaler-bug", petit: true },
+     { libelle: "Ajouter un compte", icone: <FaPlus />, vers: "/profils/nouveau", petit: true },
+   ],
+ };
+diff --git a/frontend/src/components/planning/ListeEnAttente.tsx b/frontend/src/components/planning/ListeEnAttente.tsx
+index 8cfa558..8e05007 100644
+--- a/frontend/src/components/planning/ListeEnAttente.tsx
++++ b/frontend/src/components/planning/ListeEnAttente.tsx
+@@ -9,9 +9,11 @@ import { FaHourglassHalf } from "react-icons/fa6";
+ import type { RendezVous } from "@/types";
+ import { depuisIso, jourCourtEtDate } from "@/utils/dates";
+ import { formatNom } from "@/utils/noms";
++import { useInaptes } from "@/hooks/useAptitude";
+ 
+ export function ListeEnAttente({ rdvs, onOuvrir }: { rdvs: RendezVous[]; onOuvrir: (r: RendezVous) => void }) {
+   const [ouvert, setOuvert] = useState(true);
++  const { estInapte } = useInaptes();
+   if (!rdvs.length) return null;
+   const tries = [...rdvs].sort((a, b) => a.debut.localeCompare(b.debut) || a.id - b.id);
+   const duree = (r: RendezVous) => Math.round((depuisIso(r.fin).getTime() - depuisIso(r.debut).getTime()) / 60000);
+@@ -38,7 +40,12 @@ export function ListeEnAttente({ rdvs, onOuvrir }: { rdvs: RendezVous[]; onOuvri
+                 className="rounded-full border border-[#b88400]/40 bg-white px-[0.7rem] py-[0.1rem] hover:bg-orange"
+               >
+                 {jourCourtEtDate(depuisIso(r.debut))} · {r.type.libelle} · {duree(r)} min
+-                {r.patient ? ` · ${formatNom(r.patient)}` : ""}
++                {r.patient && (
++                  <>
++                    {" · "}
++                    <span className={estInapte(r.patient.id) ? "text-inapte" : undefined}>{formatNom(r.patient)}</span>
++                  </>
++                )}
+               </button>
+             </li>
+           ))}
+diff --git a/frontend/src/components/planning/VueSemaine.tsx b/frontend/src/components/planning/VueSemaine.tsx
+index c795cb9..1c46dfe 100644
+--- a/frontend/src/components/planning/VueSemaine.tsx
++++ b/frontend/src/components/planning/VueSemaine.tsx
+@@ -8,14 +8,16 @@
+  * Si `patientConnecte` (patient) : il ajoute des visites ou des RDV extérieurs
+  * pour lui-même, et modifie ou supprime seulement ceux qu'il a ajoutés.
+  */
+-import { useMemo, useState } from "react";
++import { useMemo, useState, type ReactNode } from "react";
+ import { useNavigate } from "react-router-dom";
+ import { addDays, format, isWithinInterval } from "date-fns";
+ import { EnteteDate } from "@/components/layout/EnteteDate";
+ import { BandeauHorsLigne, Chargement } from "@/components/ui/Etats";
++import { ConfirmationInapteModal } from "@/components/rdv/AlerteInapte";
+ import { AvertissementModal } from "@/components/rdv/AvertissementModal";
+ import { RdvFormModal } from "@/components/rdv/RdvFormModal";
+ import { RdvInfoModal } from "@/components/rdv/RdvInfoModal";
++import { useInaptes } from "@/hooks/useAptitude";
+ import { useEditionPlanning } from "@/hooks/useEditionPlanning";
+ import { useRdvSemaine } from "@/hooks/useRdv";
+ import { rdvApi } from "@/services/api";
+@@ -47,6 +49,13 @@ interface Props {
+    * seul bloc : séances de groupe côté soignant.
+    */
+   regrouperSeances?: boolean;
++  /** Nom du patient en rouge (patient « Inapte », vue soignant). */
++  titreInapte?: boolean;
++  /**
++   * Blocs ajoutés à droite de « Ajouter un RDV » (agenda d'un patient vu par
++   * un soignant : « Activité » et le bouton « Apte / Inapte »).
++   */
++  actionsEntete?: ReactNode;
+ }
+ 
+ type Formulaire =
+@@ -61,11 +70,14 @@ const cleSeance = (r: RendezVous) =>
+ const visiteDuPatient = (r: RendezVous, p: PatientResume) =>
+   (r.type.categorie === "visite" || r.type.categorie === "rdv_exterieur") && r.createurId === p.id && r.patient?.id === p.id;
+ 
+-export function VueSemaine({ titre, lienTitre, patientId, soignantId, modifiable, defautsCreation, patientConnecte, regrouperSeances }: Props) {
++export function VueSemaine({ titre, lienTitre, patientId, soignantId, modifiable, defautsCreation, patientConnecte, regrouperSeances, titreInapte, actionsEntete }: Props) {
+   const navigate = useNavigate();
+   const [lundi, setLundi] = useState(() => lundiDe(new Date()));
+   const [selection, setSelection] = useState<RendezVous | null>(null);
+   const [formulaire, setFormulaire] = useState<Formulaire>(null);
++  const { estInapte } = useInaptes();
++  // Glisser-déposer d'un RDV d'un patient inapte : en attente de la case cochée
++  const [deplacementInapte, setDeplacementInapte] = useState<{ noms: string[]; valider: () => void; annuler: () => void } | null>(null);
+   const requete = useRdvSemaine({ lundi, patientId, soignantId });
+   const edition = useEditionPlanning();
+   // Les RDV « en attente » n'ont pas encore d'heure : ils ne vont pas dans la
+@@ -132,8 +144,27 @@ export function VueSemaine({ titre, lienTitre, patientId, soignantId, modifiable
+ 
+   const deplacer = async (r: RendezVous, debut: string, fin: string, revenir: () => void) => {
+     const seance = seanceDe(r);
+-    const ok = await edition.lancer(() => rdvApi.deplacerSeance(seance, debut, fin), ids(seance));
+-    if (!ok) revenir(); // refus ou erreur : le bloc retourne à sa place d'origine
++    const executer = async () => {
++      const ok = await edition.lancer(() => rdvApi.deplacerSeance(seance, debut, fin), ids(seance));
++      if (!ok) revenir(); // refus ou erreur : le bloc retourne à sa place d'origine
++    };
++    // Patient inapte : le soignant doit d'abord cocher l'avertissement
++    const inaptes = seance.flatMap((x) => (x.patient && estInapte(x.patient.id) ? [formatNom(x.patient)] : []));
++    if (inaptes.length) {
++      setDeplacementInapte({
++        noms: inaptes,
++        valider: () => {
++          setDeplacementInapte(null);
++          executer();
++        },
++        annuler: () => {
++          setDeplacementInapte(null);
++          revenir();
++        },
++      });
++      return;
++    }
++    await executer();
+   };
+ 
+   const groupeSelection = selection && regrouperSeances ? groupes.get(cleSeance(selection)) : undefined;
+@@ -143,12 +174,25 @@ export function VueSemaine({ titre, lienTitre, patientId, soignantId, modifiable
+     <div className="flex h-full min-h-[38rem] flex-col px-[2.2rem] pb-[1rem]">
+       <EnteteDate />
+ 
++      {actionsEntete ? (
++        // Agenda d'un patient vu par un soignant : nom, « Ajouter un RDV », « Activité », « Apte / Inapte »
++        <div className="mx-auto mt-[0.5rem] grid w-full max-w-[72rem] grid-cols-[1.35fr_1fr_1fr_0.8fr] items-stretch gap-x-[1.6rem] px-[1rem]">
++          <BlocOrange onClick={lienTitre ? () => navigate(lienTitre) : undefined} titreBulle={lienTitre ? "Voir la fiche" : undefined}>
++            <span className={`text-[1.3rem] ${titreInapte ? "text-inapte" : ""}`}>{titre}</span>
++          </BlocOrange>
++          <BlocOrange onClick={ouvrirCreation}>
++            <span className="text-[1.3rem]">Ajouter un RDV</span>
++          </BlocOrange>
++          {actionsEntete}
++        </div>
++      ) : (
+       <div className="mx-auto mt-[0.5rem] grid w-full max-w-[64rem] grid-cols-2 gap-x-[5rem] px-[3.5rem]">
+         <BlocOrange onClick={lienTitre ? () => navigate(lienTitre) : undefined} titreBulle={lienTitre ? "Voir la fiche" : undefined}>
+           {titre}
+         </BlocOrange>
+         <BlocOrange onClick={ouvrirCreation}>Ajouter un RDV</BlocOrange>
+       </div>
++      )}
+ 
+       <div className="mt-[0.6rem] space-y-[0.3rem]">
+         <NavigationSemaine
+@@ -228,6 +272,10 @@ export function VueSemaine({ titre, lienTitre, patientId, soignantId, modifiable
+         />
+       )}
+ 
++      {deplacementInapte && (
++        <ConfirmationInapteModal noms={deplacementInapte.noms} onValider={deplacementInapte.valider} onAnnuler={deplacementInapte.annuler} />
++      )}
++
+       {edition.avertissement && (
+         <AvertissementModal
+           key={edition.avertissement.index}
+diff --git a/frontend/src/components/profils/FormulaireProfil.tsx b/frontend/src/components/profils/FormulaireProfil.tsx
+index 6c6b9bd..be61400 100644
+--- a/frontend/src/components/profils/FormulaireProfil.tsx
++++ b/frontend/src/components/profils/FormulaireProfil.tsx
+@@ -1,7 +1,8 @@
+ /**
+  * Formulaire de profil (maquettes 24 « soignant » et 19 « patient »), en
+  * création comme en modification. Mise en page des fiches profil : sections
+- * « Identité », « Identification » et, pour un patient, « Séjour ».
++ * « Identité », « Identification » et, pour un patient, « Séjour » et
++ * « Description de la pathologie / état du patient » (visible des soignants seulement).
+  *
+  * - L'identifiant est proposé automatiquement (« NOM Prénom ») tant qu'on ne
+  *   l'a pas modifié à la main (utile pour deux homonymes).
+@@ -68,7 +69,7 @@ export function FormulaireProfil({ titre, mode, initiale, onValider, onRetour }:
+   const [envoi, setEnvoi] = useState(false);
+   const ids = {
+     nom: useId(), prenom: useId(), naissance: useId(), email: useId(), tel: useId(), profession: useId(),
+-    identifiant: useId(), mdp: useId(), chambre: useId(), arrivee: useId(), depart: useId(),
++    identifiant: useId(), mdp: useId(), chambre: useId(), arrivee: useId(), depart: useId(), description: useId(),
+   };
+ 
+   const changer = (champ: keyof SaisieProfil, valeur: string | number | null) =>
+@@ -228,6 +229,22 @@ export function FormulaireProfil({ titre, mode, initiale, onValider, onRetour }:
+                 )}
+               </Section>
+             )}
++
++            {!soignant && (
++              <Section titre="Description de la pathologie / état du patient">
++                <label htmlFor={ids.description} className="sr-only">
++                  Description de la pathologie / état du patient
++                </label>
++                <textarea
++                  id={ids.description}
++                  rows={4}
++                  className={`${champ} block !max-w-[36rem] leading-[1.6rem]`}
++                  value={s.descriptionEtat}
++                  onChange={(e) => changer("descriptionEtat", e.target.value)}
++                  placeholder="Visible uniquement par les soignants"
++                />
++              </Section>
++            )}
+           </div>
+ 
+           <BoutonRetour onClick={onRetour} />
+diff --git a/frontend/src/components/profils/saisie.ts b/frontend/src/components/profils/saisie.ts
+index 59f0cc9..4503aa4 100644
+--- a/frontend/src/components/profils/saisie.ts
++++ b/frontend/src/components/profils/saisie.ts
+@@ -13,6 +13,7 @@ const VIDE: Omit<SaisieProfil, "type"> = {
+   chambreId: null,
+   dateArrivee: "",
+   dateDepartPrevue: "",
++  descriptionEtat: "",
+ };
+ 
+ const jour = (iso?: string | null) => (iso ? iso.slice(0, 10) : "");
+@@ -35,6 +36,7 @@ export const saisieDepuisPatient = (p: Patient): SaisieProfil => ({
+   chambreId: p.chambre?.id ?? null,
+   dateArrivee: jour(p.dateArrivee),
+   dateDepartPrevue: jour(p.dateDepartPrevue),
++  descriptionEtat: p.descriptionEtat ?? "",
+ });
+ 
+ export const saisieDepuisSoignant = (s: Soignant | Utilisateur): SaisieProfil => ({
+diff --git a/frontend/src/components/rdv/AlerteInapte.tsx b/frontend/src/components/rdv/AlerteInapte.tsx
+new file mode 100644
+index 0000000..b600b45
+--- /dev/null
++++ b/frontend/src/components/rdv/AlerteInapte.tsx
+@@ -0,0 +1,49 @@
++/**
++ * Patient « Inapte » (bouton des soignants) : avertissement à cocher avant de
++ * lui donner un RDV. Il n'empêche pas de planifier, mais le soignant doit
++ * cocher la case pour valider (création, modification, glisser-déposer).
++ */
++import { useId, useState } from "react";
++import { Modal } from "@/components/ui/Modal";
++
++export const MESSAGE_INAPTE = "Le patient est aujourd'hui inapte à la pratique";
++
++/** Case à cocher affichée dans les pop-ups « Nouveau RDV » et « Modifier le RDV ». */
++export function CaseInapte({ noms, coche, onChange, erreur }: { noms: string[]; coche: boolean; onChange: (v: boolean) => void; erreur?: boolean }) {
++  const id = useId();
++  return (
++    <div
++      role="group"
++      aria-label="Patient inapte"
++      className={`!mt-[0.8rem] -ml-[0.9rem] rounded-charte border-[0.15rem] bg-fond-inapte px-[0.8rem] py-[0.4rem] ${erreur ? "border-erreur" : "border-inapte"}`}
++    >
++      <label htmlFor={id} className="flex cursor-pointer items-start gap-[0.6rem] font-medium text-inapte">
++        <input id={id} type="checkbox" checked={coche} onChange={(e) => onChange(e.target.checked)} className="mt-[0.45rem] h-[1rem] w-[1rem] shrink-0" />
++        <span>
++          {MESSAGE_INAPTE}
++          <span className="block text-[0.95rem] font-normal">{noms.join(", ")}</span>
++        </span>
++      </label>
++    </div>
++  );
++}
++
++/** Glisser-déposer d'un RDV d'un patient inapte : même case, dans un petit pop-up. */
++export function ConfirmationInapteModal({ noms, onValider, onAnnuler }: { noms: string[]; onValider: () => void; onAnnuler: () => void }) {
++  const [coche, setCoche] = useState(false);
++  return (
++    <Modal titre="Patient inapte" titreAccessible="Patient inapte" onFermer={onAnnuler}>
++      <div className="pl-[0.9rem]">
++        <CaseInapte noms={noms} coche={coche} onChange={setCoche} />
++        <div className="!mt-[1.2rem] -ml-[0.9rem] flex items-baseline justify-between gap-[1rem]">
++          <button type="button" data-autofocus disabled={!coche} onClick={onValider} className="text-[1.45rem] text-valider underline disabled:opacity-40">
++            Valider le déplacement
++          </button>
++          <button type="button" onClick={onAnnuler} className="text-[1.2rem] underline">
++            Annuler
++          </button>
++        </div>
++      </div>
++    </Modal>
++  );
++}
+diff --git a/frontend/src/components/rdv/RdvFormModal.tsx b/frontend/src/components/rdv/RdvFormModal.tsx
+index 9cbb10b..6b0935d 100644
+--- a/frontend/src/components/rdv/RdvFormModal.tsx
++++ b/frontend/src/components/rdv/RdvFormModal.tsx
+@@ -11,6 +11,10 @@
+  * avec seulement un jour et une durée ; le solveur choisit l'heure au prochain
+  * « Synchroniser ». Décocher la case redonne un horaire fixe.
+  *
++ * Patient « Inapte » (soignants) : la case « Le patient est aujourd'hui inapte
++ * à la pratique » s'affiche et doit être cochée pour valider (le RDV reste
++ * possible).
++ *
+  * Mode patient : le patient ajoute ou modifie une visite ou un RDV extérieur
+  * pour lui-même (lieu « Extérieur » proposé pour un RDV extérieur).
+  * Nom RDV = Visite, Soignant(s) = Aucun et Patient = lui-même sont imposés ;
+@@ -26,6 +30,7 @@ import type { PatientResume, RendezVous, SaisieRdv, TypeRdv } from "@/types";
+ import { depuisIso, plageHoraire } from "@/utils/dates";
+ import { formatNom } from "@/utils/noms";
+ import { SelectPersonnes } from "./SelectPersonnes";
++import { CaseInapte } from "./AlerteInapte";
+ 
+ interface Props {
+   mode: "creation" | "modification";
+@@ -108,6 +113,14 @@ export function RdvFormModal({ mode, initiale, original, onValider, onSupprimer,
+   const [erreurs, setErreurs] = useState<string[]>([]);
+   const [envoi, setEnvoi] = useState(false);
+   const [confirmerSuppression, setConfirmerSuppression] = useState(false);
++  // Patients « Inapte » parmi les patients choisis (soignants uniquement)
++  const inaptes = useMemo(
++    () => (modePatient ? [] : (patients.data ?? []).filter((p) => !p.apte && patientIds.includes(p.id)).map((p) => formatNom(p))),
++    [modePatient, patients.data, patientIds],
++  );
++  // La case est à recocher si la liste des patients inaptes change
++  const [inapteCochePour, setInapteCochePour] = useState<string | null>(null);
++  const inapteCoche = inaptes.length > 0 && inapteCochePour === inaptes.join("|");
+ 
+   const typesTries = useMemo(() => [...(types.data ?? [])].sort((a, b) => rangType(a) - rangType(b) || a.libelle.localeCompare(b.libelle)), [types.data]);
+   const typeChoisi = typesTries.find((t) => String(t.id) === typeId);
+@@ -160,7 +173,7 @@ export function RdvFormModal({ mode, initiale, original, onValider, onSupprimer,
+     () =>
+       [...(patients.data ?? [])]
+         .sort((a, b) => (a.chambre?.numero ?? 9999) - (b.chambre?.numero ?? 9999) || formatNom(a).localeCompare(formatNom(b)))
+-        .map((p) => ({ id: p.id, libelle: formatNom(p), detail: p.chambre ? `ch. ${p.chambre.numero}` : undefined })),
++        .map((p) => ({ id: p.id, libelle: formatNom(p), detail: p.chambre ? `ch. ${p.chambre.numero}` : undefined, alerte: !p.apte })),
+     [patients.data],
+   );
+ 
+@@ -177,6 +190,7 @@ export function RdvFormModal({ mode, initiale, original, onValider, onSupprimer,
+     else if (minutes(heureFin) <= minutes(heureDebut)) e.push("L'heure de fin doit être après l'heure de début.");
+     if (!lieuId) e.push("Choisissez le lieu.");
+     if (!soignantIds.length && !patientIds.length) e.push("Choisissez au moins un patient ou un soignant.");
++    if (inaptes.length && !inapteCoche) e.push("Cochez « Le patient est aujourd'hui inapte à la pratique » pour valider.");
+     setErreurs(e);
+     if (e.length) return;
+     setEnvoi(true);
+@@ -407,6 +421,15 @@ export function RdvFormModal({ mode, initiale, original, onValider, onSupprimer,
+             <input id={ids.prep} className="champ-rdv min-w-0 flex-1" value={preparation} onChange={(e) => setPreparation(e.target.value)} />
+           </Ligne>
+ 
++          {inaptes.length > 0 && (
++            <CaseInapte
++              noms={inaptes}
++              coche={inapteCoche}
++              onChange={(v) => setInapteCochePour(v ? inaptes.join("|") : null)}
++              erreur={erreurs.length > 0 && !inapteCoche}
++            />
++          )}
++
+           {erreurs.length > 0 && (
+             <ul role="alert" className="!mt-[0.8rem] list-disc pl-[1.2rem] text-[0.95rem] text-erreur">
+               {erreurs.map((e) => (
+@@ -416,12 +439,12 @@ export function RdvFormModal({ mode, initiale, original, onValider, onSupprimer,
+           )}
+ 
+           {mode === "creation" ? (
+-            <button type="submit" disabled={envoi} className="!mt-[1.2rem] -ml-[0.9rem] text-[2.2rem] leading-none text-valider underline disabled:opacity-50">
++            <button type="submit" disabled={envoi || (inaptes.length > 0 && !inapteCoche)} className="!mt-[1.2rem] -ml-[0.9rem] text-[2.2rem] leading-none text-valider underline disabled:opacity-50">
+               {envoi ? "Enregistrement…" : "Valider le RDV"}
+             </button>
+           ) : (
+             <div className="!mt-[1.2rem] -ml-[0.9rem] flex items-baseline justify-between gap-[1rem]">
+-              <button type="submit" disabled={envoi} className="text-[1.45rem] text-valider underline disabled:opacity-50">
++              <button type="submit" disabled={envoi || (inaptes.length > 0 && !inapteCoche)} className="text-[1.45rem] text-valider underline disabled:opacity-50">
+                 {envoi ? "Enregistrement…" : "Valider les modifications"}
+               </button>
+               {onSupprimer &&
+diff --git a/frontend/src/components/rdv/RdvInfoModal.tsx b/frontend/src/components/rdv/RdvInfoModal.tsx
+index ae4d4f2..6a29a15 100644
+--- a/frontend/src/components/rdv/RdvInfoModal.tsx
++++ b/frontend/src/components/rdv/RdvInfoModal.tsx
+@@ -3,7 +3,9 @@
+  * type avec le titre et l'heure, puis le détail. « Modifier le RDV » n'apparaît
+  * que pour les profils autorisés à modifier.
+  */
++import { Fragment, type ReactNode } from "react";
+ import { Modal } from "@/components/ui/Modal";
++import { useInaptes } from "@/hooks/useAptitude";
+ import { couleurRdv } from "@/theme/couleursRdv";
+ import type { RendezVous } from "@/types";
+ import { depuisIso, jourCourtEtDate, plageHoraire } from "@/utils/dates";
+@@ -26,11 +28,21 @@ export function RdvInfoModal({ rdv, patientsDuGroupe, onFermer, onModifier }: Pr
+       ? `à planifier (${Math.round((fin.getTime() - debut.getTime()) / 60000)} min)`
+       : plageHoraire(debut, fin);
+   const patients = patientsDuGroupe?.length ? patientsDuGroupe : rdv.patient ? [formatNom(rdv.patient)] : [];
+-  const lignes: [string, string][] = [
++  // Patient « Inapte » (vue soignant) : nom en rouge
++  const { nomInapte } = useInaptes();
++  const listePatients: ReactNode = patients.length
++    ? patients.map((nom, i) => (
++        <Fragment key={nom}>
++          {i > 0 && ", "}
++          <span className={nomInapte(nom) ? "font-medium text-inapte" : undefined}>{nom}</span>
++        </Fragment>
++      ))
++    : formatNoms([]);
++  const lignes: [string, ReactNode][] = [
+     ["Horaire", horaire],
+     ["Lieu", rdv.lieu.libelle],
+     ["Soignant(s)", rdv.soignants.length ? rdv.soignants.map((s) => `${formatNom(s)} (${s.profession})`).join(", ") : "Aucun"],
+-    ["Patients(s)", patients.length ? patients.join(", ") : formatNoms([])],
++    ["Patients(s)", listePatients],
+     ["Date", jourCourtEtDate(debut)],
+     ["Préparation antérieure", rdv.preparation || "Aucune"],
+   ];
+diff --git a/frontend/src/components/rdv/SelectPersonnes.tsx b/frontend/src/components/rdv/SelectPersonnes.tsx
+index acff655..9cd1366 100644
+--- a/frontend/src/components/rdv/SelectPersonnes.tsx
++++ b/frontend/src/components/rdv/SelectPersonnes.tsx
+@@ -11,6 +11,7 @@ export interface OptionPersonne {
+   id: number;
+   libelle: string; // « DUPONT Daniel »
+   detail?: string; // « ch. 101 », « Kinésithérapeute »
++  alerte?: boolean; // patient « Inapte » : nom en rouge
+ }
+ 
+ interface Props {
+@@ -89,7 +90,7 @@ export function SelectPersonnes({ options, valeur, onChange, idLibelle, placehol
+               <li key={o.id}>
+                 <label className="flex cursor-pointer items-center gap-[0.5rem] rounded-[0.3rem] px-[0.3rem] hover:bg-gris">
+                   <input type="checkbox" checked={valeur.includes(o.id)} onChange={() => basculer(o.id)} />
+-                  <span>{o.libelle}</span>
++                  <span className={o.alerte ? "text-inapte" : undefined}>{o.libelle}</span>
+                   {o.detail && <span className="ml-auto truncate pl-[0.5rem] text-[#666]">{o.detail}</span>}
+                 </label>
+               </li>
+diff --git a/frontend/src/components/ui/PopupAnnulations.tsx b/frontend/src/components/ui/PopupAnnulations.tsx
+new file mode 100644
+index 0000000..8d49b83
+--- /dev/null
++++ b/frontend/src/components/ui/PopupAnnulations.tsx
+@@ -0,0 +1,85 @@
++/**
++ * Pop-up « Ce RDV a été annulé par … » : affiché à la connexion et à chaque
++ * actualisation tant que la personne (patient ou soignant concerné par le RDV)
++ * n'a pas cliqué sur « J'ai compris ». La personne qui annule n'est pas prévenue.
++ */
++import { useState, type ReactNode } from "react";
++import { useQuery, useQueryClient } from "@tanstack/react-query";
++import { FaCalendarXmark } from "react-icons/fa6";
++import { notificationsApi, POLLING_MS } from "@/services/api";
++import { couleurRdv } from "@/theme/couleursRdv";
++import { depuisIso, jourCourtEtDate, plageHoraire } from "@/utils/dates";
++import { BoutonFermer } from "./BoutonFermer";
++import { useDialogue } from "./useDialogue";
++
++function Fenetre({ children, onFermer }: { children: ReactNode; onFermer: () => void }) {
++  const ref = useDialogue<HTMLDivElement>(onFermer);
++  return (
++    <div className="fixed inset-0 z-50 grid place-items-center bg-black/15">
++      <div
++        ref={ref}
++        role="alertdialog"
++        aria-modal="true"
++        aria-label="RDV annulé"
++        tabIndex={-1}
++        className="relative w-[31rem] rounded-charte border border-black bg-white py-[0.9rem] pl-[1rem] pr-[2.6rem] shadow-lg"
++      >
++        {children}
++        <BoutonFermer onClick={onFermer} />
++      </div>
++    </div>
++  );
++}
++
++export function PopupAnnulations() {
++  const queryClient = useQueryClient();
++  const [envoi, setEnvoi] = useState(false);
++  const { data } = useQuery({
++    queryKey: ["notifications"],
++    queryFn: notificationsApi.lister,
++    refetchInterval: POLLING_MS,
++  });
++  if (!data?.length) return null;
++
++  // « J'ai compris » (ou la croix) : les messages affichés ne reviendront plus
++  const compris = async () => {
++    if (envoi) return;
++    setEnvoi(true);
++    await Promise.all(data.map((n) => notificationsApi.marquerLue(n.id).catch(() => undefined)));
++    await queryClient.invalidateQueries({ queryKey: ["notifications"] });
++    setEnvoi(false);
++  };
++
++  return (
++    <Fenetre onFermer={compris}>
++      <div className="flex items-start gap-[0.9rem]">
++        <span className="grid h-[2.9rem] w-[2.9rem] shrink-0 place-items-center rounded-full bg-black text-[1.35rem] text-white">
++          <FaCalendarXmark aria-hidden />
++        </span>
++        <div className="min-w-0 flex-1">
++          <p className="text-[1rem] font-medium">{data.length > 1 ? `${data.length} RDV annulés` : "RDV annulé"}</p>
++          <ul className="mt-[0.3rem] max-h-[50vh] space-y-[0.6rem] overflow-y-auto text-[1rem]" role="alert">
++            {data.map((n) => (
++              <li key={n.id}>
++                <p className="font-medium">{n.message}</p>
++                {n.rdv && (
++                  <p className="flex items-center gap-[0.4rem] text-[0.92rem] text-[#444]">
++                    <span
++                      aria-hidden
++                      className="inline-block h-[0.8rem] w-[0.8rem] shrink-0 rounded-full"
++                      style={{ backgroundColor: couleurRdv(n.rdv.type.categorie, n.rdv.type.couleurBackend) }}
++                    />
++                    {n.rdv.type.libelle}, {jourCourtEtDate(depuisIso(n.rdv.debut))}, {plageHoraire(depuisIso(n.rdv.debut), depuisIso(n.rdv.fin))}
++                  </p>
++                )}
++              </li>
++            ))}
++          </ul>
++          <button type="button" data-autofocus disabled={envoi} onClick={compris} className="mt-[0.7rem] text-[1.1rem] text-lien underline disabled:opacity-50">
++            J'ai compris
++          </button>
++        </div>
++      </div>
++    </Fenetre>
++  );
++}
+diff --git a/frontend/src/hooks/useAptitude.ts b/frontend/src/hooks/useAptitude.ts
+new file mode 100644
+index 0000000..84571f5
+--- /dev/null
++++ b/frontend/src/hooks/useAptitude.ts
+@@ -0,0 +1,24 @@
++/**
++ * Patients « Inapte » (bouton « Apte / Inapte » des soignants).
++ * Côté soignant uniquement : un patient ne voit jamais cette information
++ * (la liste /patients est réservée aux soignants).
++ */
++import { useMemo } from "react";
++import { formatNom } from "@/utils/noms";
++import { useUtilisateur } from "./useAuth";
++import { usePatients } from "./useReferentiel";
++
++export function useInaptes() {
++  const moi = useUtilisateur();
++  const patients = usePatients(moi.role === "soignant");
++  return useMemo(() => {
++    const inaptes = (patients.data ?? []).filter((p) => !p.apte);
++    const ids = new Set(inaptes.map((p) => p.id));
++    const noms = new Set(inaptes.map((p) => formatNom(p)));
++    return {
++      estInapte: (id: number | null | undefined) => id != null && ids.has(id),
++      /** Même test à partir du nom affiché (« DUPONT Daniel »), pour les listes de noms. */
++      nomInapte: (nom: string) => noms.has(nom),
++    };
++  }, [patients.data]);
++}
+diff --git a/frontend/src/hooks/useProfils.ts b/frontend/src/hooks/useProfils.ts
+index 765f4f3..b10b57e 100644
+--- a/frontend/src/hooks/useProfils.ts
++++ b/frontend/src/hooks/useProfils.ts
+@@ -25,10 +25,20 @@ export function useProfils() {
+         await comptesApi.modifierProfil(id, s);
+         await recharger();
+       },
++      /** Bouton « Apte / Inapte » de l'agenda d'un patient (soignants). */
++      changerAptitude: async (id: number, apte: boolean) => {
++        await comptesApi.changerAptitude(id, apte);
++        await queryClient.invalidateQueries({ queryKey: ["patients"] });
++      },
++      /** Description de la pathologie / état, depuis la fiche patient. */
++      modifierDescriptionEtat: async (id: number, texte: string) => {
++        await comptesApi.modifierDescriptionEtat(id, texte);
++        await queryClient.invalidateQueries({ queryKey: ["patients"] });
++      },
+       /** Ne recharge pas : l'appelant le fait (après avoir quitté la fiche supprimée). */
+       supprimer: (id: number) => comptesApi.supprimerProfil(id),
+       recharger,
+     }),
+-    [recharger],
++    [recharger, queryClient],
+   );
+ }
+diff --git a/frontend/src/hooks/useReferentiel.ts b/frontend/src/hooks/useReferentiel.ts
+index 0fd2fc6..a375ab3 100644
+--- a/frontend/src/hooks/useReferentiel.ts
++++ b/frontend/src/hooks/useReferentiel.ts
+@@ -20,10 +20,11 @@ export const useChambres = (actif = true) =>
+   useQuery({ queryKey: ["chambres"], queryFn: referentielApi.listerChambres, staleTime: LONG, refetchInterval: false, enabled: actif });
+ 
+ /** Chambres et patients présents un jour donné (« 2026-10-22 »). */
+-export const useOccupation = (jour: string) =>
++export const useOccupation = (jour: string, actif = true) =>
+   useQuery({
+     queryKey: ["plan", jour],
+     queryFn: () => planApi.occupationDuJour(jour),
+     refetchInterval: POLLING_MS,
+     placeholderData: keepPreviousData, // pas d'écran vide en changeant de jour
++    enabled: actif,
+   });
+diff --git a/frontend/src/mocks/donnees.ts b/frontend/src/mocks/donnees.ts
+index 2b62a04..a30fb21 100644
+--- a/frontend/src/mocks/donnees.ts
++++ b/frontend/src/mocks/donnees.ts
+@@ -21,7 +21,9 @@ export interface UtilisateurMock {
+   // patients
+   date_arrivee?: string;
+   date_depart_prevue?: string | null;
+-  chambre_id?: number | null;
++  chambre_id?: number | null; // null : hôpital de jour (HDJ)
++  apte?: boolean; // false : « Inapte » (bouton des soignants)
++  description_etat?: string | null; // description de la pathologie / état
+ }
+ 
+ export interface RdvMock {
+@@ -100,7 +102,7 @@ const aujourdhui = new Date();
+ const jour = (decalage: number) => format(addDays(aujourdhui, decalage), "yyyy-MM-dd");
+ 
+ const patient = (
+-  id: number, nom: string, prenom: string, chambre: number, arrivee: number, depart: number, naissance: string,
++  id: number, nom: string, prenom: string, chambre: number | null, arrivee: number, depart: number, naissance: string,
+ ): UtilisateurMock => ({
+   id,
+   login: `${nom} ${prenom}`,
+@@ -112,7 +114,7 @@ const patient = (
+   telephone: `06 ${String(id).padStart(2, "0")} 45 ${String(id * 7 % 100).padStart(2, "0")} 12`,
+   date_arrivee: jour(arrivee),
+   date_depart_prevue: jour(depart),
+-  chambre_id: chambreId(chambre),
++  chambre_id: chambre === null ? null : chambreId(chambre),
+ });
+ 
+ export const patients: UtilisateurMock[] = [
+@@ -131,6 +133,9 @@ export const patients: UtilisateurMock[] = [
+   patient(111, "TANGUY", "Paul", 208, -6, 16, "1947-11-23"),
+   patient(112, "PRIGENT", "Jeanne", 212, -11, 10, "1935-04-28"),
+   patient(113, "CORRE", "René", 215, -1, 21, "1950-02-02"),
++  // Hôpital de jour (HDJ) : pas de chambre
++  patient(114, "LE GOFF", "Bernard", null, -10, 30, "1956-05-14"),
++  patient(115, "COLIN", "Odile", null, -4, 25, "1961-09-03"),
+ ];
+ 
+ export const utilisateurs: UtilisateurMock[] = [...soignants, ...patients];
+diff --git a/frontend/src/mocks/serveurMock.ts b/frontend/src/mocks/serveurMock.ts
+index e290d34..9a8b0b8 100644
+--- a/frontend/src/mocks/serveurMock.ts
++++ b/frontend/src/mocks/serveurMock.ts
+@@ -22,6 +22,18 @@ import { chambres, genererRdv, lieux, typesRdv, utilisateurs, type RdvMock, type
+ let rdvs: RdvMock[] = genererRdv();
+ let prochainId = rdvs.length + 1;
+ 
++/** Notifications (« Ce RDV a été annulé par … »), comme la table du backend. */
++interface NotificationMock {
++  id: number;
++  destinataire_id: number;
++  message: string;
++  rdv_id: number | null;
++  creee_le: string;
++  lue: boolean;
++}
++let notifications: NotificationMock[] = [];
++let prochaineNotification = 1;
++
+ const DELAI_MS = 250; // pour voir les états de chargement
+ 
+ const ok = (data: unknown, status = 200): Reponse => ({ status, data });
+@@ -52,6 +64,7 @@ function patientJSON(u: UtilisateurMock) {
+     id: u.id, login: u.login, nom: u.nom, prenom: u.prenom,
+     date_arrivee: u.date_arrivee!, date_depart_prevue: u.date_depart_prevue ?? null,
+     chambre: chambreJSON(u.chambre_id), ...coordonnees(u),
++    apte: u.apte !== false, description_etat: u.description_etat ?? null,
+   };
+ }
+ 
+@@ -64,6 +77,7 @@ function utilisateurJSON(u: UtilisateurMock) {
+     id: u.id, login: u.login, nom: u.nom, prenom: u.prenom, role: u.role, profession: u.profession ?? null,
+     date_arrivee: u.date_arrivee ?? null, date_depart_prevue: u.date_depart_prevue ?? null, chambre_id: u.chambre_id ?? null,
+     actif: actif(u), ...coordonnees(u),
++    apte: u.apte !== false, description_etat: u.description_etat ?? null,
+   };
+ }
+ 
+@@ -309,7 +323,10 @@ function routesComptes(r: Requete): Reponse {
+         role: c.role === "patient" ? "patient" : "administrateur",
+         date_naissance: c.date_naissance ?? undefined, email: c.email ?? undefined, telephone: c.telephone ?? undefined,
+         ...(c.role === "patient"
+-          ? { date_arrivee: c.date_arrivee!, date_depart_prevue: c.date_depart_prevue ?? null, chambre_id: c.chambre_id ?? null }
++          ? {
++              date_arrivee: c.date_arrivee!, date_depart_prevue: c.date_depart_prevue ?? null, chambre_id: c.chambre_id ?? null,
++              apte: true, description_etat: c.description_etat ?? null,
++            }
+           : { profession: c.profession! }),
+       };
+       utilisateurs.push(u);
+@@ -328,7 +345,7 @@ function routesComptes(r: Requete): Reponse {
+     const { mot_de_passe: _mdp, role: _role, ...champs } = c;
+     Object.entries(champs).forEach(([k, v]) => {
+       if (u.role === "patient" && k === "profession") return;
+-      if (u.role !== "patient" && ["date_arrivee", "date_depart_prevue", "chambre_id"].includes(k)) return;
++      if (u.role !== "patient" && ["date_arrivee", "date_depart_prevue", "chambre_id", "apte", "description_etat"].includes(k)) return;
+       (u as unknown as Record<string, unknown>)[k] = v ?? undefined;
+     });
+     if (u.role === "patient") u.date_depart_prevue = u.date_depart_prevue ?? null;
+@@ -378,6 +395,27 @@ function router(r: Requete): Reponse {
+     });
+   }
+ 
++  if (methode === "GET" && chemin === "/notifications") {
++    return ok(
++      notifications
++        .filter((n) => n.destinataire_id === moi.id && !n.lue)
++        .map((n) => {
++          const rdv = rdvs.find((x) => x.id === n.rdv_id);
++          return {
++            id: n.id, message: n.message, creee_le: n.creee_le,
++            rdv: rdv ? { id: rdv.id, debut: rdv.debut, fin: rdv.fin, type: typesRdv.find((t) => t.id === rdv.type_id)! } : null,
++          };
++        }),
++    );
++  }
++  const lue = chemin.match(/^\/notifications\/(\d+)\/lue$/);
++  if (methode === "POST" && lue) {
++    const n = notifications.find((x) => x.id === Number(lue[1]) && x.destinataire_id === moi.id);
++    if (!n) return erreur(404, `Notification ${lue[1]} introuvable.`);
++    n.lue = true;
++    return ok(null, 204);
++  }
++
+   if (methode === "GET" && chemin === "/types-rdv") return ok(typesRdv);
+   if (methode === "GET" && chemin === "/lieux") return ok(lieux);
+ 
+@@ -476,6 +514,10 @@ function router(r: Requete): Reponse {
+         if (changements.type_id !== undefined && !estVisite(changements.type_id))
+           return erreur(403, "Un patient ne peut ajouter que des visites ou des RDV extérieurs.");
+       }
++      if (existant.statut === "annule" && changements.statut && changements.statut !== "annule") {
++        // RDV rétabli (retour arrière) : ses notifications non lues sont retirées
++        notifications = notifications.filter((n) => n.rdv_id !== existant.id || n.lue);
++      }
+       const candidat: RdvMock = { ...existant };
+       (Object.keys(changements) as (keyof RDVCreationJSON)[]).forEach((k) => {
+         (candidat as unknown as Record<string, unknown>)[k] = changements[k];
+@@ -485,6 +527,18 @@ function router(r: Requete): Reponse {
+     if (methode === "POST" && m[2] === "/annuler") {
+       if (moi.role === "patient" && !patientPeutGerer(moi, existant))
+         return erreur(403, "Vous ne pouvez annuler que les visites que vous avez ajoutées.");
++      const notifier = r.query?.notifier !== false && r.query?.notifier !== "false";
++      if (existant.statut !== "annule" && notifier) {
++        // Comme le backend : patient et soignants du RDV, sauf la personne qui annule
++        const destinataires = new Set([...existant.soignant_ids, ...(existant.patient_id != null ? [existant.patient_id] : [])]);
++        destinataires.delete(moi.id);
++        destinataires.forEach((id) =>
++          notifications.push({
++            id: prochaineNotification++, destinataire_id: id, message: `Ce RDV a été annulé par ${formatNom(moi)}.`,
++            rdv_id: existant.id, creee_le: versIsoLocal(new Date()), lue: false,
++          }),
++        );
++      }
+       existant.statut = "annule";
+       return ok(rdvJSON(existant));
+     }
+diff --git a/frontend/src/pages/PageAgendaPatient.tsx b/frontend/src/pages/PageAgendaPatient.tsx
+index fe116ee..597d687 100644
+--- a/frontend/src/pages/PageAgendaPatient.tsx
++++ b/frontend/src/pages/PageAgendaPatient.tsx
+@@ -1,17 +1,57 @@
+ /**
+  * Agenda d'un patient consulté par un soignant (depuis l'Annuaire ou une Unité).
+- * Même écran que la vue patient.
++ * Même écran que la vue patient, avec en plus (maquette 28) :
++ *  - « Activité » (page en cours de développement) ;
++ *  - le bouton « Apte » (vert) / « Inapte » (rouge) : un clic change l'état.
++ *    Inapte : le nom du patient passe en rouge partout côté soignants, et
++ *    un avertissement à cocher apparaît quand on lui donne un RDV.
++ * Ces deux blocs n'existent pas dans l'agenda vu par le patient lui-même.
+  */
+-import { useParams } from "react-router-dom";
++import { useState } from "react";
++import { useNavigate, useParams } from "react-router-dom";
++import { BlocOrange } from "@/components/planning/BlocOrange";
+ import { VueSemaine } from "@/components/planning/VueSemaine";
+ import { Chargement, ListeVide } from "@/components/ui/Etats";
+ import { usePatients } from "@/hooks/useReferentiel";
+ import { useUtilisateur } from "@/hooks/useAuth";
++import { useNotifications } from "@/hooks/useNotifications";
++import { useProfils } from "@/hooks/useProfils";
++import { estErreurApi } from "@/services/api";
+ import { formatNom } from "@/utils/noms";
+ 
++/** Bouton « Apte » (vert) / « Inapte » (rouge) : un clic bascule l'état du patient. */
++function BoutonAptitude({ patientId, apte }: { patientId: number; apte: boolean }) {
++  const { changerAptitude } = useProfils();
++  const { erreur } = useNotifications();
++  const [envoi, setEnvoi] = useState(false);
++  const basculer = async () => {
++    setEnvoi(true);
++    try {
++      await changerAptitude(patientId, !apte);
++    } catch (e) {
++      erreur(estErreurApi(e) ? e.message : undefined);
++    } finally {
++      setEnvoi(false);
++    }
++  };
++  return (
++    <button
++      type="button"
++      onClick={basculer}
++      disabled={envoi}
++      aria-pressed={!apte}
++      title={apte ? "Cliquer pour déclarer le patient inapte" : "Cliquer pour déclarer le patient apte"}
++      className={`flex min-h-[3.9rem] w-full items-center justify-center rounded-charte px-[1rem] text-[1.4rem] font-bold text-white transition hover:brightness-95 active:brightness-90 disabled:opacity-60 ${apte ? "bg-succes" : "bg-inapte"}`}
++    >
++      {apte ? "Apte" : "Inapte"}
++    </button>
++  );
++}
++
+ export function PageAgendaPatient() {
+   const id = Number(useParams().patientId);
+   const moi = useUtilisateur();
++  const navigate = useNavigate();
+   const { data: patients, isPending } = usePatients();
+   if (isPending) return <Chargement />;
+   const p = patients?.find((x) => x.id === id);
+@@ -25,6 +65,15 @@ export function PageAgendaPatient() {
+       patientId={id}
+       modifiable
+       defautsCreation={{ patientIds: [id], soignantIds: [moi.id] }}
++      titreInapte={!p.apte}
++      actionsEntete={
++        <>
++          <BlocOrange onClick={() => navigate("/activite")}>
++            <span className="text-[1.3rem]">Activité</span>
++          </BlocOrange>
++          <BoutonAptitude patientId={id} apte={p.apte} />
++        </>
++      }
+     />
+   );
+ }
+diff --git a/frontend/src/pages/PageAnnuaire.tsx b/frontend/src/pages/PageAnnuaire.tsx
+index 4501eef..a5d0841 100644
+--- a/frontend/src/pages/PageAnnuaire.tsx
++++ b/frontend/src/pages/PageAnnuaire.tsx
+@@ -20,13 +20,15 @@ import { formatNom } from "@/utils/noms";
+ const normaliser = (t: string) => t.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+ 
+ function CartePatient({ p, present }: { p: Patient; present: boolean }) {
++  // Patient « Inapte » : bloc entouré de rouge, nom en rouge
+   return (
+     <li>
+       <Link
+         to={`/patients/${p.id}/agenda`}
+-        className="flex min-h-[3.4rem] flex-col items-center justify-center rounded-charte bg-orange px-[0.8rem] py-[0.4rem] text-center transition hover:brightness-95"
++        title={p.apte ? undefined : "Patient inapte à la pratique"}
++        className={`flex min-h-[3.4rem] flex-col items-center justify-center rounded-charte px-[0.8rem] py-[0.4rem] text-center transition hover:brightness-95 ${p.apte ? "bg-orange" : "border-[0.2rem] border-inapte bg-fond-inapte"}`}
+       >
+-        <span className="text-[1.15rem] font-bold leading-tight">
++        <span className={`text-[1.15rem] font-bold leading-tight ${p.apte ? "" : "text-inapte"}`}>
+           {formatNom(p)}
+           {p.chambre ? ` : ${p.chambre.numero}` : ""}
+         </span>
+@@ -86,7 +88,7 @@ export function PageAnnuaire() {
+     const etages = [...new Set(presents.map((p) => p.chambre?.etage ?? 999))].sort((a, b) => a - b);
+     return [
+       ...etages.map((e) => ({
+-        titre: e === 999 ? "Sans chambre (hôpital de jour)" : `Unité ${e}`,
++        titre: e === 999 ? "Hôpital de Jour" : `Unité ${e}`,
+         present: true,
+         patients: presents.filter((p) => (p.chambre?.etage ?? 999) === e),
+       })),
+diff --git a/frontend/src/pages/PageEnDeveloppement.tsx b/frontend/src/pages/PageEnDeveloppement.tsx
+new file mode 100644
+index 0000000..42ff8cc
+--- /dev/null
++++ b/frontend/src/pages/PageEnDeveloppement.tsx
+@@ -0,0 +1,20 @@
++/**
++ * Écran des onglets pas encore développés (« Activité », « Menu »,
++ * « Signaler un bug ») : titre de l'onglet et message « En cours de développement ».
++ */
++import { FaScrewdriverWrench } from "react-icons/fa6";
++import { EnteteDate } from "@/components/layout/EnteteDate";
++
++export function PageEnDeveloppement({ titre }: { titre: string }) {
++  return (
++    <div className="px-[2.2rem] pb-[2rem]">
++      <EnteteDate />
++      <h1 className="mt-[0.4rem] text-center text-[2.9rem] font-normal uppercase">{titre}</h1>
++      <div className="mx-auto mt-[3rem] flex max-w-[36rem] flex-col items-center gap-[1rem] rounded-charte bg-gris px-[2rem] py-[2.4rem] text-center">
++        <FaScrewdriverWrench aria-hidden className="text-[2.6rem] text-[#555]" />
++        <p className="text-[1.6rem]">Non développé</p>
++        <p className="text-[1.15rem] text-[#555]">Cette page est en cours de développement.</p>
++      </div>
++    </div>
++  );
++}
+diff --git a/frontend/src/pages/PageFichePatient.tsx b/frontend/src/pages/PageFichePatient.tsx
+index 5fb78a9..1ba1aea 100644
+--- a/frontend/src/pages/PageFichePatient.tsx
++++ b/frontend/src/pages/PageFichePatient.tsx
+@@ -1,19 +1,86 @@
+ /**
+  * Fiche d'un patient, vue par un soignant (en cliquant sur le nom du patient
+- * en haut de son agenda). Identité, identification, séjour ; modifier ou
+- * supprimer le profil.
++ * en haut de son agenda). Identité, identification, séjour, description de la
++ * pathologie / état du patient (modifiable ici directement) ; modifier ou
++ * supprimer le profil. Patient « Inapte » : nom et prénom en rouge.
++ * Cette fiche n'existe que côté soignants : le patient ne voit jamais la description.
+  */
++import { useId, useState } from "react";
+ import { Link, useParams } from "react-router-dom";
+ import { EnteteDate } from "@/components/layout/EnteteDate";
+ import { ActionsProfil } from "@/components/profils/ActionsProfil";
+ import { BandeauHorsLigne, Chargement, ListeVide } from "@/components/ui/Etats";
++import { useNotifications } from "@/hooks/useNotifications";
++import { useProfils } from "@/hooks/useProfils";
+ import { usePatients } from "@/hooks/useReferentiel";
++import { estErreurApi } from "@/services/api";
+ import { depuisIso, jjmmaaaa } from "@/utils/dates";
+ import { formatNom, formatPrenom, identifiantAffiche } from "@/utils/noms";
+ import { Section } from "./PageProfil";
+ 
+ const date = (iso?: string | null) => (iso ? jjmmaaaa(depuisIso(iso)) : undefined);
+ 
++/** « Description de la pathologie / état du patient » : affichage, et modification sur place. */
++function DescriptionEtat({ patientId, texte }: { patientId: number; texte?: string }) {
++  const { modifierDescriptionEtat } = useProfils();
++  const { erreur, succes } = useNotifications();
++  const idChamp = useId();
++  const [saisie, setSaisie] = useState<string | null>(null); // null : lecture
++  const [envoi, setEnvoi] = useState(false);
++
++  const enregistrer = async () => {
++    if (saisie === null) return;
++    setEnvoi(true);
++    try {
++      await modifierDescriptionEtat(patientId, saisie);
++      setSaisie(null);
++      succes("La description a été enregistrée.");
++    } catch (e) {
++      erreur(estErreurApi(e) ? e.message : undefined);
++    } finally {
++      setEnvoi(false);
++    }
++  };
++
++  return (
++    <section className="mt-[1.6rem]" aria-labelledby={`${idChamp}-titre`}>
++      <h2 id={`${idChamp}-titre`} className="font-normal underline underline-offset-[0.2rem]">
++        Description de la pathologie / état du patient :
++      </h2>
++      {saisie === null ? (
++        <>
++          <p className={`whitespace-pre-wrap ${texte ? "" : "text-[#777]"}`}>{texte || "Non renseigné"}</p>
++          <button type="button" onClick={() => setSaisie(texte ?? "")} className="text-[1.2rem] text-lien underline">
++            Modifier la description
++          </button>
++        </>
++      ) : (
++        <>
++          <label htmlFor={idChamp} className="sr-only">
++            Description de la pathologie / état du patient
++          </label>
++          <textarea
++            id={idChamp}
++            autoFocus
++            rows={5}
++            value={saisie}
++            onChange={(e) => setSaisie(e.target.value)}
++            className="mt-[0.3rem] block w-full rounded-[0.4rem] border border-[#999] bg-white px-[0.6rem] py-[0.3rem] text-[1.2rem] leading-[1.7rem]"
++          />
++          <div className="mt-[0.4rem] flex items-baseline gap-[1.4rem] text-[1.2rem]">
++            <button type="button" disabled={envoi} onClick={enregistrer} className="text-valider underline disabled:opacity-50">
++              {envoi ? "Enregistrement…" : "Enregistrer"}
++            </button>
++            <button type="button" disabled={envoi} onClick={() => setSaisie(null)} className="underline">
++              Annuler
++            </button>
++          </div>
++        </>
++      )}
++    </section>
++  );
++}
++
+ export function PageFichePatient() {
+   const id = Number(useParams().patientId);
+   const { data: patients, isPending, isError, refetch } = usePatients();
+@@ -30,8 +97,8 @@ export function PageFichePatient() {
+         <Section
+           titre="Identité"
+           lignes={[
+-            ["Nom", p.nom.toUpperCase()],
+-            ["Prénom", formatPrenom(p.prenom)],
++            ["Nom", p.apte ? p.nom.toUpperCase() : <span className="text-inapte">{p.nom.toUpperCase()}</span>],
++            ["Prénom", p.apte ? formatPrenom(p.prenom) : <span className="text-inapte">{formatPrenom(p.prenom)}</span>],
+             ["Date de naissance", date(p.dateNaissance)],
+             ["Email", p.email],
+             ["Téléphone", p.telephone],
+@@ -46,6 +113,7 @@ export function PageFichePatient() {
+             ["Date de sortie prévue", date(p.dateDepartPrevue)],
+           ]}
+         />
++        <DescriptionEtat key={p.id} patientId={p.id} texte={p.descriptionEtat} />
+         <ActionsProfil cible={{ id: p.id, type: "patient", nom: p.nom, prenom: p.prenom }} lienModifier={`/patients/${p.id}/profil/modifier`} />
+         <p className="mt-[2rem]">
+           <Link to={`/patients/${p.id}/agenda`} className="text-lien underline">
+diff --git a/frontend/src/pages/PageProfil.tsx b/frontend/src/pages/PageProfil.tsx
+index 632d6b4..3d8132d 100644
+--- a/frontend/src/pages/PageProfil.tsx
++++ b/frontend/src/pages/PageProfil.tsx
+@@ -5,6 +5,7 @@
+  * Le mot de passe n'est jamais renvoyé par le backend : il est masqué.
+  * Un soignant peut modifier ou supprimer son propre profil.
+  */
++import type { ReactNode } from "react";
+ import { EnteteDate } from "@/components/layout/EnteteDate";
+ import { ActionsProfil } from "@/components/profils/ActionsProfil";
+ import { useUtilisateur } from "@/hooks/useAuth";
+@@ -15,7 +16,7 @@ import { formatPrenom, identifiantAffiche } from "@/utils/noms";
+ const NON_RENSEIGNE = "Non renseigné";
+ const date = (iso?: string | null) => (iso ? jjmmaaaa(depuisIso(iso)) : NON_RENSEIGNE);
+ 
+-export function Section({ titre, lignes }: { titre: string; lignes: [string, string | undefined | null][] }) {
++export function Section({ titre, lignes }: { titre: string; lignes: [string, ReactNode | undefined | null][] }) {
+   return (
+     <section className="mt-[1.6rem] first:mt-0" aria-labelledby={`section-${titre}`}>
+       <h2 id={`section-${titre}`} className="font-normal underline underline-offset-[0.2rem]">
+diff --git a/frontend/src/pages/PageUnite.tsx b/frontend/src/pages/PageUnite.tsx
+index cf04b1c..b8eddf5 100644
+--- a/frontend/src/pages/PageUnite.tsx
++++ b/frontend/src/pages/PageUnite.tsx
+@@ -16,6 +16,10 @@
+  *
+  * Mise en page : le titre reste en haut, seul le tableau défile (sa barre de
+  * défilement est entre le tableau et la légende, qui reste visible à droite).
++ *
++ * « Hôpital de Jour » (HDJ, prop `hdj`) : même écran, une ligne par patient
++ * présent ce jour-là sans chambre attribuée (patients HDJ).
++ * Patient « Inapte » : sa ligne est teintée de rouge et son nom écrit en rouge.
+  */
+ import { useMemo, useState } from "react";
+ import { Link, useParams } from "react-router-dom";
+@@ -28,9 +32,10 @@ import { RdvInfoModal } from "@/components/rdv/RdvInfoModal";
+ import { BandeauHorsLigne, Chargement, ListeVide } from "@/components/ui/Etats";
+ import { LegendeCouleurs } from "@/components/unite/LegendeCouleurs";
+ import { useUtilisateur } from "@/hooks/useAuth";
++import { useInaptes } from "@/hooks/useAptitude";
+ import { useEditionPlanning } from "@/hooks/useEditionPlanning";
+ import { useRdvJour } from "@/hooks/useRdv";
+-import { useOccupation } from "@/hooks/useReferentiel";
++import { useOccupation, usePatients } from "@/hooks/useReferentiel";
+ import { rdvApi } from "@/services/api";
+ import { saisieDepuisRdv } from "@/services/api/rdv";
+ import { couleurRdv, couleurTexteSur, COULEURS_UI } from "@/theme/couleursRdv";
+@@ -92,12 +97,17 @@ function Pastille({ rdv, echelle, jour, onClick }: { rdv: RendezVous; echelle: E
+   );
+ }
+ 
+-export function PageUnite() {
++export function PageUnite({ hdj = false }: { hdj?: boolean }) {
+   const numeroUnite = Number(useParams().numero);
++  const nomUnite = hdj ? "Hôpital de Jour" : `Unité ${numeroUnite}`;
+   const moi = useUtilisateur();
+   const [jour, setJour] = useState(() => new Date());
+   const estAujourdhui = isSameDay(jour, new Date());
+-  const occupation = useOccupation(format(jour, "yyyy-MM-dd"));
++  // Unité : chambres de l'étage (GET /plan) ; HDJ : patients sans chambre (GET /patients)
++  const occupationUnite = useOccupation(format(jour, "yyyy-MM-dd"), !hdj);
++  const patients = usePatients(hdj);
++  const occupation = hdj ? patients : occupationUnite;
++  const { estInapte } = useInaptes();
+   const rdvJour = useRdvJour(jour);
+   const edition = useEditionPlanning();
+   const [selection, setSelection] = useState<RendezVous | null>(null);
+@@ -126,7 +136,18 @@ export function PageUnite() {
+       // Un RDV en attente n'a pas encore d'heure : il apparaîtra après « Synchroniser »
+       if (r.patient && r.statut !== "en_attente") rdvParPatient.set(r.patient.id, [...(rdvParPatient.get(r.patient.id) ?? []), r]);
+     });
+-    return (occupation.data ?? [])
++    const trierRdv = (rdvs: RendezVous[]) =>
++      // Les plus longs d'abord : les plus courts s'affichent par-dessus
++      [...rdvs].sort((a, b) => depuisIso(b.fin).getTime() - depuisIso(b.debut).getTime() - (depuisIso(a.fin).getTime() - depuisIso(a.debut).getTime()) || a.debut.localeCompare(b.debut));
++    if (hdj) {
++      // Patients présents ce jour-là, sans chambre attribuée
++      const j = format(jour, "yyyy-MM-dd");
++      return (patients.data ?? [])
++        .filter((p) => !p.chambre && p.dateArrivee <= j && (!p.dateDepartPrevue || p.dateDepartPrevue >= j))
++        .sort((a, b) => formatNom(a).localeCompare(formatNom(b), "fr"))
++        .map((p) => ({ cle: `hdj-${p.id}`, numero: null as number | null, patient: p as PatientResume | null, rdvs: trierRdv(rdvParPatient.get(p.id) ?? []) }));
++    }
++    return (occupationUnite.data ?? [])
+       .filter((o) => o.chambre.etage === numeroUnite)
+       .sort((a, b) => a.chambre.numero - b.chambre.numero)
+       .flatMap((o) =>
+@@ -134,14 +155,13 @@ export function PageUnite() {
+           const rdvs = p ? [...(rdvParPatient.get(p.id) ?? [])].sort((a, b) => a.debut.localeCompare(b.debut)) : [];
+           return {
+             cle: `${o.chambre.id}-${p?.id ?? "vide"}`,
+-            numero: o.chambre.numero,
++            numero: o.chambre.numero as number | null,
+             patient: p,
+-            // Les plus longs d'abord : les plus courts s'affichent par-dessus
+-            rdvs: [...rdvs].sort((a, b) => depuisIso(b.fin).getTime() - depuisIso(b.debut).getTime() - (depuisIso(a.fin).getTime() - depuisIso(a.debut).getTime()) || a.debut.localeCompare(b.debut)),
++            rdvs: trierRdv(rdvs),
+           };
+         }),
+       );
+-  }, [occupation.data, rdvJour.data, numeroUnite]);
++  }, [hdj, patients.data, occupationUnite.data, rdvJour.data, numeroUnite, jour]);
+ 
+   /** Même échelle pour toutes les lignes de la journée. */
+   const echelle = useMemo<Echelle>(() => {
+@@ -168,9 +188,9 @@ export function PageUnite() {
+           className="flex items-center rounded-full px-[1.6rem] py-[0.35rem] text-center text-[1.2rem] font-normal"
+           style={{ backgroundColor: estAujourdhui ? COULEURS_UI.jourActuel : COULEURS_UI.gris }}
+         >
+-          <span aria-hidden>Unité {numeroUnite}, Date :&nbsp;</span>
++          <span aria-hidden>{nomUnite}, Date :&nbsp;</span>
+           <span className="sr-only" aria-live="polite">
+-            Unité {numeroUnite}, date : {jjmmaaaa(jour)}
++            {nomUnite}, date : {jjmmaaaa(jour)}
+             {estAujourdhui && " (aujourd'hui)"}
+           </span>
+           {/* Cliquer sur la date ouvre le calendrier ; on peut aussi l'écrire au clavier */}
+@@ -228,11 +248,11 @@ export function PageUnite() {
+         ) : enErreur && !occupation.data ? (
+           <BandeauHorsLigne message="Impossible de charger l'unité." onReessayer={() => occupation.refetch()} />
+         ) : lignes.length === 0 ? (
+-          <ListeVide texte={`Aucune chambre trouvée pour l'unité ${numeroUnite}.`} />
++          <ListeVide texte={hdj ? "Aucun patient en hôpital de jour ce jour-là." : `Aucune chambre trouvée pour l'unité ${numeroUnite}.`} />
+         ) : (
+           <table className="w-full table-fixed border-collapse">
+             <caption className="sr-only">
+-              Rendez-vous du jour, unité {numeroUnite}, par chambre : matin puis après-midi (à partir de {DEBUT_APRES_MIDI}h),
++              Rendez-vous du jour, {hdj ? "hôpital de jour, par patient" : `unité ${numeroUnite}, par chambre`} : matin puis après-midi (à partir de {DEBUT_APRES_MIDI}h),
+               sur une échelle de temps de {echelle.debut}h à {echelle.fin}h
+             </caption>
+             <colgroup>
+@@ -242,23 +262,31 @@ export function PageUnite() {
+             </colgroup>
+             <thead className="sr-only">
+               <tr>
+-                <th scope="col">Chambre et patient</th>
++                <th scope="col">{hdj ? "Patient" : "Chambre et patient"}</th>
+                 <th scope="col">Matin</th>
+                 <th scope="col">Après-midi</th>
+               </tr>
+             </thead>
+             <tbody>
+-              {lignes.map((l) => (
+-                <tr key={l.cle} className="h-[2.6rem]">
++              {lignes.map((l) => {
++                const inapte = estInapte(l.patient?.id);
++                return (
++                <tr key={l.cle} className={`h-[2.6rem] ${inapte ? "bg-fond-inapte" : ""}`} title={inapte ? "Patient inapte à la pratique" : undefined}>
+                   <th scope="row" className={`${cellule} p-0 text-center text-[0.85rem] font-normal`}>
+                     {l.patient ? (
+                       <Link
+                         to={`/patients/${l.patient.id}/agenda`}
+-                        className="flex h-full min-h-[2.4rem] w-full items-center justify-center px-[0.4rem] transition hover:bg-orange"
+-                        aria-label={`Agenda de ${formatNom(l.patient)}, chambre ${l.numero}`}
++                        className={`flex h-full min-h-[2.4rem] w-full items-center justify-center px-[0.4rem] transition hover:bg-orange ${inapte ? "font-medium text-inapte" : ""}`}
++                        aria-label={`Agenda de ${formatNom(l.patient)}${l.numero !== null ? `, chambre ${l.numero}` : ""}${inapte ? ", patient inapte" : ""}`}
+                       >
+                         <span>
+-                          {formatNom(l.patient)} <strong>{l.numero}</strong>
++                          {formatNom(l.patient)}
++                          {l.numero !== null && (
++                            <>
++                              {" "}
++                              <strong>{l.numero}</strong>
++                            </>
++                          )}
+                         </span>
+                       </Link>
+                     ) : (
+@@ -274,7 +302,8 @@ export function PageUnite() {
+                     </div>
+                   </td>
+                 </tr>
+-              ))}
++                );
++              })}
+             </tbody>
+           </table>
+         )}
+diff --git a/frontend/src/services/api/adaptateurs.ts b/frontend/src/services/api/adaptateurs.ts
+index ad0fa90..709638a 100644
+--- a/frontend/src/services/api/adaptateurs.ts
++++ b/frontend/src/services/api/adaptateurs.ts
+@@ -7,6 +7,7 @@ import type {
+   Chambre,
+   Conflit,
+   Lieu,
++  NotificationAnnulation,
+   Patient,
+   RendezVous,
+   RoleBackend,
+@@ -22,6 +23,7 @@ import type {
+   ConflitJSON,
+   LieuJSON,
+   MoiJSON,
++  NotificationJSON,
+   PatientJSON,
+   RDVCreationJSON,
+   RDVJSON,
+@@ -51,11 +53,20 @@ export const versPatient = (p: PatientJSON): Patient => ({
+   dateArrivee: p.date_arrivee,
+   dateDepartPrevue: p.date_depart_prevue,
+   chambre: p.chambre ? versChambre(p.chambre) : null,
++  apte: p.apte !== false, // absent (ancien backend) : apte
++  descriptionEtat: vide(p.description_etat),
+   dateNaissance: vide(p.date_naissance),
+   email: vide(p.email),
+   telephone: vide(p.telephone),
+ });
+ 
++export const versNotification = (n: NotificationJSON): NotificationAnnulation => ({
++  id: n.id,
++  message: n.message,
++  creeeLe: n.creee_le,
++  rdv: n.rdv ? { id: n.rdv.id, debut: n.rdv.debut, fin: n.rdv.fin, type: versTypeRdv(n.rdv.type) } : null,
++});
++
+ export const versSoignant = (s: SoignantJSON): Soignant => ({
+   id: s.id,
+   login: s.login,
+diff --git a/frontend/src/services/api/backendTypes.ts b/frontend/src/services/api/backendTypes.ts
+index 9f2cf49..11a51b0 100644
+--- a/frontend/src/services/api/backendTypes.ts
++++ b/frontend/src/services/api/backendTypes.ts
+@@ -43,6 +43,8 @@ export interface PatientJSON extends PatientResumeJSON, CoordonneesJSON {
+   date_arrivee: string;
+   date_depart_prevue: string | null;
+   chambre: ChambreJSON | null;
++  apte: boolean;
++  description_etat: string | null;
+ }
+ 
+ export interface SoignantResumeJSON {
+@@ -69,6 +71,8 @@ export interface UtilisateurJSON extends CoordonneesJSON {
+   date_depart_prevue: string | null;
+   chambre_id: number | null;
+   actif: boolean;
++  apte?: boolean;
++  description_etat?: string | null;
+ }
+ 
+ /** POST /utilisateurs (CompteCreation) ; PATCH : mêmes champs, tous facultatifs, sans role. */
+@@ -82,6 +86,8 @@ export interface CompteJSON {
+   date_arrivee?: string | null;
+   date_depart_prevue?: string | null;
+   chambre_id?: number | null;
++  apte?: boolean; // PATCH seulement (bouton « Apte / Inapte »)
++  description_etat?: string | null;
+   date_naissance?: string | null;
+   email?: string | null;
+   telephone?: string | null;
+@@ -177,6 +183,14 @@ export interface SynchronisationJSON {
+   }[];
+ }
+ 
++/** GET /notifications (NotificationOut). */
++export interface NotificationJSON {
++  id: number;
++  message: string;
++  creee_le: string;
++  rdv: { id: number; debut: string; fin: string; type: TypeRDVJSON } | null;
++}
++
+ /** GET /plan : chambres, patients présents ce jour-là, séance en cours. */
+ export interface PlanJSON {
+   moment: string;
+diff --git a/frontend/src/services/api/comptes.ts b/frontend/src/services/api/comptes.ts
+index 9197bc8..7471c35 100644
+--- a/frontend/src/services/api/comptes.ts
++++ b/frontend/src/services/api/comptes.ts
+@@ -26,6 +26,7 @@ function versCompteJSON(s: SaisieProfil, creation: boolean): CompteJSON {
+   } else {
+     corps.chambre_id = s.chambreId;
+     corps.date_arrivee = s.dateArrivee;
++    corps.description_etat = ouNull(s.descriptionEtat);
+     if (!creation || s.dateDepartPrevue) corps.date_depart_prevue = ouNull(s.dateDepartPrevue);
+   }
+   return corps;
+@@ -40,6 +41,16 @@ export async function modifierProfil(id: number, s: SaisieProfil): Promise<void>
+   await appeler<UtilisateurJSON>({ methode: "PATCH", chemin: `/utilisateurs/${id}`, json: versCompteJSON(s, false) });
+ }
+ 
++/** Bouton « Apte / Inapte » (soignants) : PATCH /utilisateurs/{id} { apte }. */
++export async function changerAptitude(id: number, apte: boolean): Promise<void> {
++  await appeler<UtilisateurJSON>({ methode: "PATCH", chemin: `/utilisateurs/${id}`, json: { apte } });
++}
++
++/** Description de la pathologie / état, modifiée depuis la fiche patient. */
++export async function modifierDescriptionEtat(id: number, texte: string): Promise<void> {
++  await appeler<UtilisateurJSON>({ methode: "PATCH", chemin: `/utilisateurs/${id}`, json: { description_etat: ouNull(texte) } });
++}
++
+ export async function supprimerProfil(id: number): Promise<ResultatSuppression> {
+   const r = await appeler<SuppressionJSON>({ methode: "DELETE", chemin: `/utilisateurs/${id}` });
+   return {
+diff --git a/frontend/src/services/api/index.ts b/frontend/src/services/api/index.ts
+index c6d413f..09f9da0 100644
+--- a/frontend/src/services/api/index.ts
++++ b/frontend/src/services/api/index.ts
+@@ -5,5 +5,6 @@ export * as referentielApi from "./referentiel";
+ export * as planApi from "./plan";
+ export * as planificationApi from "./planification";
+ export * as comptesApi from "./comptes";
++export * as notificationsApi from "./notifications";
+ export { estErreurApi, quandNonAutorise } from "./client";
+ export { USE_MOCK, POLLING_MS } from "./config";
+diff --git a/frontend/src/services/api/notifications.ts b/frontend/src/services/api/notifications.ts
+new file mode 100644
+index 0000000..ccebec1
+--- /dev/null
++++ b/frontend/src/services/api/notifications.ts
+@@ -0,0 +1,18 @@
++/**
++ * Notifications de la personne connectée (GET /notifications) : pop-up
++ * « Ce RDV a été annulé par … » affiché jusqu'à « J'ai compris ».
++ */
++import type { NotificationAnnulation } from "@/types";
++import { appeler } from "./client";
++import { versNotification } from "./adaptateurs";
++import type { NotificationJSON } from "./backendTypes";
++
++/** Les notifications non lues, des plus anciennes aux plus récentes. */
++export async function lister(): Promise<NotificationAnnulation[]> {
++  return (await appeler<NotificationJSON[]>({ methode: "GET", chemin: "/notifications" })).map(versNotification);
++}
++
++/** « J'ai compris » : la notification ne s'affiche plus. */
++export async function marquerLue(id: number): Promise<void> {
++  await appeler<void>({ methode: "POST", chemin: `/notifications/${id}/lue` });
++}
+diff --git a/frontend/src/services/api/rdv.ts b/frontend/src/services/api/rdv.ts
+index b6a1780..f4a005a 100644
+--- a/frontend/src/services/api/rdv.ts
++++ b/frontend/src/services/api/rdv.ts
+@@ -49,8 +49,13 @@ export async function listerRdv(f: FiltreRdv): Promise<RendezVous[]> {
+ const poster = (corps: RDVCreationJSON) => appeler<RDVJSON>({ methode: "POST", chemin: "/rdv", json: corps });
+ const patcher = (id: number, corps: Partial<RDVCreationJSON>) =>
+   appeler<RDVJSON>({ methode: "PATCH", chemin: `/rdv/${id}`, json: corps });
+-/** Le backend n'efface jamais un RDV : « supprimer » = annuler (POST /rdv/{id}/annuler). */
+-const annuler = (id: number) => appeler<RDVJSON>({ methode: "POST", chemin: `/rdv/${id}/annuler` });
++/**
++ * Le backend n'efface jamais un RDV : « supprimer » = annuler (POST /rdv/{id}/annuler).
++ * Le patient et les soignants du RDV sont prévenus (« Ce RDV a été annulé par… »),
++ * sauf pour un retour arrière (`notifier` = false) : le RDV n'a jamais vraiment existé.
++ */
++const annuler = (id: number, notifier = true) =>
++  appeler<RDVJSON>({ methode: "POST", chemin: `/rdv/${id}/annuler`, query: notifier ? undefined : { notifier: false } });
+ 
+ /** Saisie équivalente à un RDV existant (pour pouvoir le remettre à l'identique). */
+ export function saisieDepuisRdv(r: RendezVous, patientIds = r.patient ? [r.patient.id] : []): SaisieRdv {
+@@ -116,7 +121,7 @@ function etapeCreation(s: SaisieRdv, patientId: number | null): Etape {
+       id = r.id;
+       return r;
+     },
+-    defaire: async () => (id !== null ? annuler(id) : undefined),
++    defaire: async () => (id !== null ? annuler(id, false) : undefined),
+   };
+ }
+ 
+diff --git a/frontend/src/theme/couleursRdv.ts b/frontend/src/theme/couleursRdv.ts
+index 8bab50d..4ee4b0c 100644
+--- a/frontend/src/theme/couleursRdv.ts
++++ b/frontend/src/theme/couleursRdv.ts
+@@ -52,7 +52,9 @@ export const COULEURS_UI = {
+   valider: "#145504", // « Valider le RDV »
+   supprimer: "#b32c2c", // « Supprimer le RDV »
+   erreur: "#e61c26",
+-  succes: "#45c540",
++  succes: "#45c540", // aussi le bouton « Apte »
++  inapte: "#b32c2c", // bouton « Inapte », nom d'un patient inapte
++  fondInapte: "#ffd6d6", // bloc / ligne d'un patient inapte (Annuaire, Unités, HDJ)
+ };
+ 
+ /** Supprime accents et majuscules pour comparer des libellés. */
+diff --git a/frontend/src/types/index.ts b/frontend/src/types/index.ts
+index 2aea38b..3f132bc 100644
+--- a/frontend/src/types/index.ts
++++ b/frontend/src/types/index.ts
+@@ -50,7 +50,11 @@ export interface Coordonnees {
+ export interface Patient extends PatientResume, Coordonnees {
+   dateArrivee: string;
+   dateDepartPrevue: string | null;
+-  chambre: Chambre | null;
++  chambre: Chambre | null; // null : hôpital de jour (HDJ)
++  /** Apte à la pratique (bouton « Apte / Inapte », soignants uniquement). */
++  apte: boolean;
++  /** Description de la pathologie / état du patient (soignants uniquement). */
++  descriptionEtat?: string;
+ }
+ 
+ export interface SoignantResume {
+@@ -83,6 +87,7 @@ export interface SaisieProfil {
+   chambreId: number | null; // patient
+   dateArrivee: string; // patient
+   dateDepartPrevue: string; // patient (modification) ; vide = inconnue
++  descriptionEtat: string; // patient : description de la pathologie / état
+ }
+ 
+ /** Devenir d'un RDV à venir d'un soignant supprimé. */
+@@ -210,6 +215,14 @@ export interface ErreurApi {
+   conflits?: Conflit[];
+ }
+ 
++/** Message à afficher en pop-up (ex. « Ce RDV a été annulé par QUINET Marc. »). */
++export interface NotificationAnnulation {
++  id: number;
++  message: string;
++  creeeLe: string;
++  rdv: { id: number; debut: string; fin: string; type: TypeRdv } | null;
++}
++
+ /** Une chambre et les patients qui l'occupent un jour donné (vues Unité). */
+ export interface OccupationChambre {
+   chambre: Chambre;
+diff --git a/frontend/tailwind.config.ts b/frontend/tailwind.config.ts
+index 1925608..37c8e24 100644
+--- a/frontend/tailwind.config.ts
++++ b/frontend/tailwind.config.ts
+@@ -22,6 +22,8 @@ export default {
+         supprimer: COULEURS_UI.supprimer,
+         erreur: COULEURS_UI.erreur,
+         succes: COULEURS_UI.succes,
++        inapte: COULEURS_UI.inapte,
++        "fond-inapte": COULEURS_UI.fondInapte,
+         rdv: couleursRdv,
+       },
+       // « Angles arrondis à 10 » sur Canva
+diff --git a/seed.py b/seed.py
+index 5cd514d..7f8ed32 100644
+--- a/seed.py
++++ b/seed.py
+@@ -91,6 +91,7 @@ def main():
+     with Session(engine) as session:
+         # 1) On vide, dans l'ordre inverse des dépendances (les RDV d'abord)
+         for table in (
++            m.Notification.__table__,
+             m.rdv_soignants,
+             m.RDV.__table__,
+             m.Patient.__table__,

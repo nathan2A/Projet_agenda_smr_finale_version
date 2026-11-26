@@ -26,6 +26,7 @@ function versCompteJSON(s: SaisieProfil, creation: boolean): CompteJSON {
   } else {
     corps.chambre_id = s.chambreId;
     corps.date_arrivee = s.dateArrivee;
+    corps.description_etat = ouNull(s.descriptionEtat);
     if (!creation || s.dateDepartPrevue) corps.date_depart_prevue = ouNull(s.dateDepartPrevue);
   }
   return corps;
@@ -38,6 +39,16 @@ export async function creerProfil(s: SaisieProfil): Promise<{ id: number }> {
 
 export async function modifierProfil(id: number, s: SaisieProfil): Promise<void> {
   await appeler<UtilisateurJSON>({ methode: "PATCH", chemin: `/utilisateurs/${id}`, json: versCompteJSON(s, false) });
+}
+
+/** Bouton « Apte / Inapte » (soignants) : PATCH /utilisateurs/{id} { apte }. */
+export async function changerAptitude(id: number, apte: boolean): Promise<void> {
+  await appeler<UtilisateurJSON>({ methode: "PATCH", chemin: `/utilisateurs/${id}`, json: { apte } });
+}
+
+/** Description de la pathologie / état, modifiée depuis la fiche patient. */
+export async function modifierDescriptionEtat(id: number, texte: string): Promise<void> {
+  await appeler<UtilisateurJSON>({ methode: "PATCH", chemin: `/utilisateurs/${id}`, json: { description_etat: ouNull(texte) } });
 }
 
 export async function supprimerProfil(id: number): Promise<ResultatSuppression> {

@@ -258,6 +258,13 @@ class Patient(Utilisateur):
     chambre_id = Column(Integer, ForeignKey("chambres.id"), nullable=True)
     # Patient autonome (utilisé par la planification)
     autonome = Column(Boolean, nullable=False, default=False)
+    # Apte à la pratique (bouton « Apte / Inapte » des soignants). Reste
+    # « Inapte » tant qu'un soignant ne le remet pas « Apte ».
+    # Jamais montré au patient lui-même.
+    apte = Column(Boolean, nullable=False, default=True, server_default="true")
+    # Description de la pathologie / état du patient, visible et modifiable
+    # par les soignants uniquement.
+    description_etat = Column(Text, nullable=True)
 
     # Permet à SQLAlchemy d'identifier un patient
     __mapper_args__ = {"polymorphic_identity": ROLE_PATIENT}
@@ -454,6 +461,8 @@ class RDV(Base):
     type_id = Column(Integer, ForeignKey("types_rdv.id"), nullable=False)
     # Lieu où se déroule l'intervention
     lieu_id = Column(Integer, ForeignKey("lieux.id"), nullable=False)
+    # Personne qui a annulé le RDV (vide tant qu'il n'est pas annulé)
+    annule_par_id = Column(Integer, ForeignKey("utilisateurs.id"), nullable=True)
 
 
     # --------------------------------------------------------------------------
@@ -463,6 +472,8 @@ class RDV(Base):
     # Accès à l'utilisateur créateur du rendez-vous
     # Exemple : rdv.createur.nom
     createur = relationship("Utilisateur", foreign_keys=[createur_id])
+    # Personne qui a annulé le rendez-vous (None s'il n'est pas annulé)
+    annule_par = relationship("Utilisateur", foreign_keys=[annule_par_id])
     # Accès aux soignants qui réalisent l'intervention (liste, éventuellement vide)
     # Exemple : [s.nom for s in rdv.soignants]
     soignants = relationship(
@@ -479,3 +490,32 @@ class RDV(Base):
     # Accès au lieu d'intervention
     # Exemple : rdv.lieu.libelle
     lieu = relationship("Lieu", back_populates="rdvs")
+
+
+# --------------------------------------------------------------------------
+# Notifications
+# --------------------------------------------------------------------------
+
+class Notification(Base):
+    """
+    Message destiné à un utilisateur, affiché dans un pop-up à sa prochaine
+    connexion ou actualisation (ex. « Ce RDV a été annulé par QUINET Marc »).
+    Il disparaît quand l'utilisateur le marque comme lu (« J'ai compris »).
+    """
+
+    __tablename__ = "notifications"
+
+    id = Column(Integer, primary_key=True)
+    # Personne qui doit voir le message
+    destinataire_id = Column(Integer, ForeignKey("utilisateurs.id"), nullable=False, index=True)
+    # Texte affiché tel quel
+    message = Column(Text, nullable=False)
+    # RDV concerné (facultatif)
+    rdv_id = Column(Integer, ForeignKey("rdv.id", ondelete="CASCADE"), nullable=True)
+    # Date de création
+    creee_le = Column(DateTime, nullable=False)
+    # Vrai une fois le pop-up fermé par le destinataire
+    lue = Column(Boolean, nullable=False, default=False, server_default="false")
+
+    destinataire = relationship("Utilisateur", foreign_keys=[destinataire_id])
+    rdv = relationship("RDV")

@@ -8,14 +8,16 @@
  * Si `patientConnecte` (patient) : il ajoute des visites ou des RDV extérieurs
  * pour lui-même, et modifie ou supprime seulement ceux qu'il a ajoutés.
  */
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { addDays, format, isWithinInterval } from "date-fns";
 import { EnteteDate } from "@/components/layout/EnteteDate";
 import { BandeauHorsLigne, Chargement } from "@/components/ui/Etats";
+import { ConfirmationInapteModal } from "@/components/rdv/AlerteInapte";
 import { AvertissementModal } from "@/components/rdv/AvertissementModal";
 import { RdvFormModal } from "@/components/rdv/RdvFormModal";
 import { RdvInfoModal } from "@/components/rdv/RdvInfoModal";
+import { useInaptes } from "@/hooks/useAptitude";
 import { useEditionPlanning } from "@/hooks/useEditionPlanning";
 import { useRdvSemaine } from "@/hooks/useRdv";
 import { rdvApi } from "@/services/api";
@@ -47,6 +49,13 @@ interface Props {
    * seul bloc : séances de groupe côté soignant.
    */
   regrouperSeances?: boolean;
+  /** Nom du patient en rouge (patient « Inapte », vue soignant). */
+  titreInapte?: boolean;
+  /**
+   * Blocs ajoutés à droite de « Ajouter un RDV » (agenda d'un patient vu par
+   * un soignant : « Activité » et le bouton « Apte / Inapte »).
+   */
+  actionsEntete?: ReactNode;
 }
 
 type Formulaire =
@@ -61,11 +70,14 @@ const cleSeance = (r: RendezVous) =>
 const visiteDuPatient = (r: RendezVous, p: PatientResume) =>
   (r.type.categorie === "visite" || r.type.categorie === "rdv_exterieur") && r.createurId === p.id && r.patient?.id === p.id;
 
-export function VueSemaine({ titre, lienTitre, patientId, soignantId, modifiable, defautsCreation, patientConnecte, regrouperSeances }: Props) {
+export function VueSemaine({ titre, lienTitre, patientId, soignantId, modifiable, defautsCreation, patientConnecte, regrouperSeances, titreInapte, actionsEntete }: Props) {
   const navigate = useNavigate();
   const [lundi, setLundi] = useState(() => lundiDe(new Date()));
   const [selection, setSelection] = useState<RendezVous | null>(null);
   const [formulaire, setFormulaire] = useState<Formulaire>(null);
+  const { estInapte } = useInaptes();
+  // Glisser-déposer d'un RDV d'un patient inapte : en attente de la case cochée
+  const [deplacementInapte, setDeplacementInapte] = useState<{ noms: string[]; valider: () => void; annuler: () => void } | null>(null);
   const requete = useRdvSemaine({ lundi, patientId, soignantId });
   const edition = useEditionPlanning();
   // Les RDV « en attente » n'ont pas encore d'heure : ils ne vont pas dans la
@@ -132,8 +144,27 @@ export function VueSemaine({ titre, lienTitre, patientId, soignantId, modifiable
 
   const deplacer = async (r: RendezVous, debut: string, fin: string, revenir: () => void) => {
     const seance = seanceDe(r);
-    const ok = await edition.lancer(() => rdvApi.deplacerSeance(seance, debut, fin), ids(seance));
-    if (!ok) revenir(); // refus ou erreur : le bloc retourne à sa place d'origine
+    const executer = async () => {
+      const ok = await edition.lancer(() => rdvApi.deplacerSeance(seance, debut, fin), ids(seance));
+      if (!ok) revenir(); // refus ou erreur : le bloc retourne à sa place d'origine
+    };
+    // Patient inapte : le soignant doit d'abord cocher l'avertissement
+    const inaptes = seance.flatMap((x) => (x.patient && estInapte(x.patient.id) ? [formatNom(x.patient)] : []));
+    if (inaptes.length) {
+      setDeplacementInapte({
+        noms: inaptes,
+        valider: () => {
+          setDeplacementInapte(null);
+          executer();
+        },
+        annuler: () => {
+          setDeplacementInapte(null);
+          revenir();
+        },
+      });
+      return;
+    }
+    await executer();
   };
 
   const groupeSelection = selection && regrouperSeances ? groupes.get(cleSeance(selection)) : undefined;
@@ -143,12 +174,25 @@ export function VueSemaine({ titre, lienTitre, patientId, soignantId, modifiable
     <div className="flex h-full min-h-[38rem] flex-col px-[2.2rem] pb-[1rem]">
       <EnteteDate />
 
+      {actionsEntete ? (
+        // Agenda d'un patient vu par un soignant : nom, « Ajouter un RDV », « Activité », « Apte / Inapte »
+        <div className="mx-auto mt-[0.5rem] grid w-full max-w-[72rem] grid-cols-[1.35fr_1fr_1fr_0.8fr] items-stretch gap-x-[1.6rem] px-[1rem]">
+          <BlocOrange onClick={lienTitre ? () => navigate(lienTitre) : undefined} titreBulle={lienTitre ? "Voir la fiche" : undefined}>
+            <span className={`text-[1.3rem] ${titreInapte ? "text-inapte" : ""}`}>{titre}</span>
+          </BlocOrange>
+          <BlocOrange onClick={ouvrirCreation}>
+            <span className="text-[1.3rem]">Ajouter un RDV</span>
+          </BlocOrange>
+          {actionsEntete}
+        </div>
+      ) : (
       <div className="mx-auto mt-[0.5rem] grid w-full max-w-[64rem] grid-cols-2 gap-x-[5rem] px-[3.5rem]">
         <BlocOrange onClick={lienTitre ? () => navigate(lienTitre) : undefined} titreBulle={lienTitre ? "Voir la fiche" : undefined}>
           {titre}
         </BlocOrange>
         <BlocOrange onClick={ouvrirCreation}>Ajouter un RDV</BlocOrange>
       </div>
+      )}
 
       <div className="mt-[0.6rem] space-y-[0.3rem]">
         <NavigationSemaine
@@ -226,6 +270,10 @@ export function VueSemaine({ titre, lienTitre, patientId, soignantId, modifiable
           onValider={(s) => edition.lancer(() => rdvApi.modifierSeance(formulaire.seance, s), ids(formulaire.seance))}
           onSupprimer={() => edition.lancer(() => rdvApi.supprimerSeance(formulaire.seance), ids(formulaire.seance))}
         />
+      )}
+
+      {deplacementInapte && (
+        <ConfirmationInapteModal noms={deplacementInapte.noms} onValider={deplacementInapte.valider} onAnnuler={deplacementInapte.annuler} />
       )}
 
       {edition.avertissement && (

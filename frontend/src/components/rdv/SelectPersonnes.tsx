@@ -11,6 +11,7 @@ export interface OptionPersonne {
   id: number;
   libelle: string; // « DUPONT Daniel »
   detail?: string; // « ch. 101 », « Kinésithérapeute »
+  alerte?: boolean; // patient « Inapte » : nom en rouge
 }
 
 interface Props {
@@ -89,7 +90,7 @@ export function SelectPersonnes({ options, valeur, onChange, idLibelle, placehol
               <li key={o.id}>
                 <label className="flex cursor-pointer items-center gap-[0.5rem] rounded-[0.3rem] px-[0.3rem] hover:bg-gris">
                   <input type="checkbox" checked={valeur.includes(o.id)} onChange={() => basculer(o.id)} />
-                  <span>{o.libelle}</span>
+                  <span className={o.alerte ? "text-inapte" : undefined}>{o.libelle}</span>
                   {o.detail && <span className="ml-auto truncate pl-[0.5rem] text-[#666]">{o.detail}</span>}
                 </label>
               </li>

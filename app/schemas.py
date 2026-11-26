@@ -268,6 +268,12 @@ class PatientOut(PatientResume):
     email: Optional[str] = None
     telephone: Optional[str] = None
 
+    # Réservé aux soignants (GET /patients) ; jamais dans MoiOut
+    # Apte à la pratique (bouton « Apte / Inapte »)
+    apte: bool = True
+    # Description de la pathologie / état du patient
+    description_etat: Optional[str] = None
+
 
 # --------------------------------------------------------------------------
 # Schémas de sortie d'un rendez-vous
@@ -479,6 +485,9 @@ class UtilisateurOut(Schema):
     email: Optional[str] = None
     telephone: Optional[str] = None
     actif: bool = True
+    # Patient uniquement (vides / vrai pour un soignant)
+    apte: bool = True
+    description_etat: Optional[str] = None
 
 
 def _email_valide(valeur: Optional[str]) -> Optional[str]:
@@ -508,6 +517,8 @@ class CompteCreation(Schema):
     date_arrivee: Optional[date] = None
     date_depart_prevue: Optional[date] = None
     chambre_id: Optional[int] = None
+    # Patient : description de la pathologie / état (soignants uniquement)
+    description_etat: Optional[str] = None
     # Coordonnées (facultatives)
     date_naissance: Optional[date] = None
     email: Optional[str] = None
@@ -517,6 +528,11 @@ class CompteCreation(Schema):
     @classmethod
     def login_propre(cls, valeur):
         return valeur.strip().lower()
+
+    @field_validator("description_etat")
+    @classmethod
+    def description_propre(cls, valeur):
+        return _texte_ou_none(valeur)
 
     @field_validator("email")
     @classmethod
@@ -540,6 +556,8 @@ class CompteCreation(Schema):
                 raise ValueError("La profession est obligatoire pour un soignant ou un administrateur.")
             if self.date_arrivee or self.date_depart_prevue or self.chambre_id is not None:
                 raise ValueError("Dates et chambre ne concernent que les patients.")
+            if self.description_etat:
+                raise ValueError("La description de l'état ne concerne que les patients.")
         else:
             if self.date_arrivee is None:
                 raise ValueError("La date d'arrivée est obligatoire pour un patient.")
@@ -561,6 +579,9 @@ class CompteModification(Schema):
     date_arrivee: Optional[date] = None
     date_depart_prevue: Optional[date] = None
     chambre_id: Optional[int] = None
+    # Patient uniquement : aptitude (bouton « Apte / Inapte ») et description de l'état
+    apte: Optional[bool] = None
+    description_etat: Optional[str] = None
     date_naissance: Optional[date] = None
     email: Optional[str] = None
     telephone: Optional[str] = Field(None, max_length=30)
@@ -569,6 +590,11 @@ class CompteModification(Schema):
     @classmethod
     def login_propre(cls, valeur):
         return valeur.strip().lower() if valeur else valeur
+
+    @field_validator("description_etat")
+    @classmethod
+    def description_propre(cls, valeur):
+        return _texte_ou_none(valeur)
 
     @field_validator("email")
     @classmethod
@@ -618,6 +644,25 @@ class MotDePasseChangement(Schema):
     @classmethod
     def nouveau_ok(cls, valeur):
         return _mot_de_passe_valide(valeur)
+
+
+# --------------------------------------------------------------------------
+# Notifications (pop-up « Ce RDV a été annulé par … »)
+# --------------------------------------------------------------------------
+
+class NotificationRdv(Schema):
+    """Rappel du RDV concerné, pour l'afficher dans le pop-up."""
+    id: int
+    debut: datetime
+    fin: datetime
+    type: TypeRDVOut
+
+
+class NotificationOut(Schema):
+    id: int
+    message: str
+    creee_le: datetime
+    rdv: Optional[NotificationRdv] = None
 
 
 # --------------------------------------------------------------------------

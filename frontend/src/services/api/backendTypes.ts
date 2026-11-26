@@ -43,6 +43,8 @@ export interface PatientJSON extends PatientResumeJSON, CoordonneesJSON {
   date_arrivee: string;
   date_depart_prevue: string | null;
   chambre: ChambreJSON | null;
+  apte: boolean;
+  description_etat: string | null;
 }
 
 export interface SoignantResumeJSON {
@@ -69,6 +71,8 @@ export interface UtilisateurJSON extends CoordonneesJSON {
   date_depart_prevue: string | null;
   chambre_id: number | null;
   actif: boolean;
+  apte?: boolean;
+  description_etat?: string | null;
 }
 
 /** POST /utilisateurs (CompteCreation) ; PATCH : mêmes champs, tous facultatifs, sans role. */
@@ -82,6 +86,8 @@ export interface CompteJSON {
   date_arrivee?: string | null;
   date_depart_prevue?: string | null;
   chambre_id?: number | null;
+  apte?: boolean; // PATCH seulement (bouton « Apte / Inapte »)
+  description_etat?: string | null;
   date_naissance?: string | null;
   email?: string | null;
   telephone?: string | null;
@@ -175,6 +181,14 @@ export interface SynchronisationJSON {
     incoherences: { code: string; gravite: string; message: string }[];
     ignores: { rdv_id: number; raison: string }[];
   }[];
+}
+
+/** GET /notifications (NotificationOut). */
+export interface NotificationJSON {
+  id: number;
+  message: string;
+  creee_le: string;
+  rdv: { id: number; debut: string; fin: string; type: TypeRDVJSON } | null;
 }
 
 /** GET /plan : chambres, patients présents ce jour-là, séance en cours. */

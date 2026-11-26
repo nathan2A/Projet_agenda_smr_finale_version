@@ -22,6 +22,18 @@ import { chambres, genererRdv, lieux, typesRdv, utilisateurs, type RdvMock, type
 let rdvs: RdvMock[] = genererRdv();
 let prochainId = rdvs.length + 1;
 
+/** Notifications (« Ce RDV a été annulé par … »), comme la table du backend. */
+interface NotificationMock {
+  id: number;
+  destinataire_id: number;
+  message: string;
+  rdv_id: number | null;
+  creee_le: string;
+  lue: boolean;
+}
+let notifications: NotificationMock[] = [];
+let prochaineNotification = 1;
+
 const DELAI_MS = 250; // pour voir les états de chargement
 
 const ok = (data: unknown, status = 200): Reponse => ({ status, data });
@@ -52,6 +64,7 @@ function patientJSON(u: UtilisateurMock) {
     id: u.id, login: u.login, nom: u.nom, prenom: u.prenom,
     date_arrivee: u.date_arrivee!, date_depart_prevue: u.date_depart_prevue ?? null,
     chambre: chambreJSON(u.chambre_id), ...coordonnees(u),
+    apte: u.apte !== false, description_etat: u.description_etat ?? null,
   };
 }
 
@@ -64,6 +77,7 @@ function utilisateurJSON(u: UtilisateurMock) {
     id: u.id, login: u.login, nom: u.nom, prenom: u.prenom, role: u.role, profession: u.profession ?? null,
     date_arrivee: u.date_arrivee ?? null, date_depart_prevue: u.date_depart_prevue ?? null, chambre_id: u.chambre_id ?? null,
     actif: actif(u), ...coordonnees(u),
+    apte: u.apte !== false, description_etat: u.description_etat ?? null,
   };
 }
 
@@ -309,7 +323,10 @@ function routesComptes(r: Requete): Reponse {
         role: c.role === "patient" ? "patient" : "administrateur",
         date_naissance: c.date_naissance ?? undefined, email: c.email ?? undefined, telephone: c.telephone ?? undefined,
         ...(c.role === "patient"
-          ? { date_arrivee: c.date_arrivee!, date_depart_prevue: c.date_depart_prevue ?? null, chambre_id: c.chambre_id ?? null }
+          ? {
+              date_arrivee: c.date_arrivee!, date_depart_prevue: c.date_depart_prevue ?? null, chambre_id: c.chambre_id ?? null,
+              apte: true, description_etat: c.description_etat ?? null,
+            }
           : { profession: c.profession! }),
       };
       utilisateurs.push(u);
@@ -328,7 +345,7 @@ function routesComptes(r: Requete): Reponse {
     const { mot_de_passe: _mdp, role: _role, ...champs } = c;
     Object.entries(champs).forEach(([k, v]) => {
       if (u.role === "patient" && k === "profession") return;
-      if (u.role !== "patient" && ["date_arrivee", "date_depart_prevue", "chambre_id"].includes(k)) return;
+      if (u.role !== "patient" && ["date_arrivee", "date_depart_prevue", "chambre_id", "apte", "description_etat"].includes(k)) return;
       (u as unknown as Record<string, unknown>)[k] = v ?? undefined;
     });
     if (u.role === "patient") u.date_depart_prevue = u.date_depart_prevue ?? null;
@@ -376,6 +393,27 @@ function router(r: Requete): Reponse {
       date_depart_prevue: moi.date_depart_prevue ?? null,
       ...coordonnees(moi),
     });
+  }
+
+  if (methode === "GET" && chemin === "/notifications") {
+    return ok(
+      notifications
+        .filter((n) => n.destinataire_id === moi.id && !n.lue)
+        .map((n) => {
+          const rdv = rdvs.find((x) => x.id === n.rdv_id);
+          return {
+            id: n.id, message: n.message, creee_le: n.creee_le,
+            rdv: rdv ? { id: rdv.id, debut: rdv.debut, fin: rdv.fin, type: typesRdv.find((t) => t.id === rdv.type_id)! } : null,
+          };
+        }),
+    );
+  }
+  const lue = chemin.match(/^\/notifications\/(\d+)\/lue$/);
+  if (methode === "POST" && lue) {
+    const n = notifications.find((x) => x.id === Number(lue[1]) && x.destinataire_id === moi.id);
+    if (!n) return erreur(404, `Notification ${lue[1]} introuvable.`);
+    n.lue = true;
+    return ok(null, 204);
   }
 
   if (methode === "GET" && chemin === "/types-rdv") return ok(typesRdv);
@@ -476,6 +514,10 @@ function router(r: Requete): Reponse {
         if (changements.type_id !== undefined && !estVisite(changements.type_id))
           return erreur(403, "Un patient ne peut ajouter que des visites ou des RDV extérieurs.");
       }
+      if (existant.statut === "annule" && changements.statut && changements.statut !== "annule") {
+        // RDV rétabli (retour arrière) : ses notifications non lues sont retirées
+        notifications = notifications.filter((n) => n.rdv_id !== existant.id || n.lue);
+      }
       const candidat: RdvMock = { ...existant };
       (Object.keys(changements) as (keyof RDVCreationJSON)[]).forEach((k) => {
         (candidat as unknown as Record<string, unknown>)[k] = changements[k];
@@ -485,6 +527,18 @@ function router(r: Requete): Reponse {
     if (methode === "POST" && m[2] === "/annuler") {
       if (moi.role === "patient" && !patientPeutGerer(moi, existant))
         return erreur(403, "Vous ne pouvez annuler que les visites que vous avez ajoutées.");
+      const notifier = r.query?.notifier !== false && r.query?.notifier !== "false";
+      if (existant.statut !== "annule" && notifier) {
+        // Comme le backend : patient et soignants du RDV, sauf la personne qui annule
+        const destinataires = new Set([...existant.soignant_ids, ...(existant.patient_id != null ? [existant.patient_id] : [])]);
+        destinataires.delete(moi.id);
+        destinataires.forEach((id) =>
+          notifications.push({
+            id: prochaineNotification++, destinataire_id: id, message: `Ce RDV a été annulé par ${formatNom(moi)}.`,
+            rdv_id: existant.id, creee_le: versIsoLocal(new Date()), lue: false,
+          }),
+        );
+      }
       existant.statut = "annule";
       return ok(rdvJSON(existant));
     }

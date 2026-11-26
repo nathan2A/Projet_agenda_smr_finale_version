@@ -16,6 +16,10 @@ Droits :
 Conflits : après une création ou une modification, la réponse contient la liste
 des conflits détectés (app/conflits.py). Ce sont des avertissements : le RDV est
 enregistré, l'interface demande à l'utilisateur de continuer ou d'annuler.
+
+Annulation : le patient et les soignants du RDV (sauf la personne qui annule)
+reçoivent une notification « Ce RDV a été annulé par NOM Prénom. »
+(voir app/routers/notifications.py).
 """
 
 import unicodedata
@@ -28,6 +32,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app import conflits
 from app import models as m
+from app.conflits import nom_affiche
 from app import schemas
 from app.deps import get_db, soignant_connecte, utilisateur_courant
 
@@ -238,6 +243,14 @@ def modifier_rdv(
             status_code=422, detail="Choisissez au moins un patient ou un soignant."
         )
 
+    if rdv.statut == m.STATUT_ANNULE and changements.get("statut") not in (None, m.STATUT_ANNULE):
+        # RDV rétabli (ex. retour arrière de l'interface) : l'annulation n'a plus
+        # lieu d'être, ses notifications encore non lues sont retirées.
+        rdv.annule_par_id = None
+        db.query(m.Notification).filter(
+            m.Notification.rdv_id == rdv.id, m.Notification.lue.is_(False)
+        ).delete(synchronize_session=False)
+
     for champ, valeur in changements.items():
         setattr(rdv, champ, valeur)
     if nouveaux_soignants is not None:
@@ -246,20 +259,49 @@ def modifier_rdv(
     return _reponse(db, rdv_id, avec_conflits=True)
 
 
+def _notifier_annulation(db: Session, rdv: m.RDV, auteur: m.Utilisateur):
+    """« Ce RDV a été annulé par NOM Prénom. » pour le patient et les soignants
+    du RDV, sauf la personne qui annule."""
+    destinataires = {s.id for s in rdv.soignants if s.actif}
+    if rdv.patient is not None and rdv.patient.actif:
+        destinataires.add(rdv.patient.id)
+    destinataires.discard(auteur.id)
+    maintenant = datetime.now()
+    for destinataire_id in sorted(destinataires):
+        db.add(
+            m.Notification(
+                destinataire_id=destinataire_id,
+                message=f"Ce RDV a été annulé par {nom_affiche(auteur)}.",
+                rdv_id=rdv.id,
+                creee_le=maintenant,
+            )
+        )
+
+
 @router.post("/{rdv_id}/annuler", response_model=schemas.RDVOut)
 def annuler_rdv(
     rdv_id: int,
+    notifier: bool = Query(
+        True,
+        description="Prévenir le patient et les soignants du RDV (false : retour arrière de l'interface)",
+    ),
     db: Session = Depends(get_db),
     utilisateur: m.Utilisateur = Depends(utilisateur_courant),
 ):
     """Annule un RDV : on change son statut, on ne le supprime jamais.
 
     Soignant : tout RDV. Patient : seulement les visites qu'il a créées.
+    Le patient et les soignants concernés sont prévenus (sauf si notifier=false).
     """
     rdv = _rdv_ou_404(db, rdv_id)
     if isinstance(utilisateur, m.Patient) and not _patient_peut_gerer(utilisateur, rdv):
         raise HTTPException(status_code=403, detail="Vous ne pouvez annuler que les visites que vous avez ajoutées.")
+    deja_annule = rdv.statut == m.STATUT_ANNULE
     rdv.statut = m.STATUT_ANNULE
+    if not deja_annule:
+        rdv.annule_par_id = utilisateur.id
+        if notifier:
+            _notifier_annulation(db, rdv, utilisateur)
     db.commit()
     return _reponse(db, rdv_id, avec_conflits=False)
 

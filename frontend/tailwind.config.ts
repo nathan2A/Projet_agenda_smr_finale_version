@@ -22,6 +22,8 @@ export default {
         supprimer: COULEURS_UI.supprimer,
         erreur: COULEURS_UI.erreur,
         succes: COULEURS_UI.succes,
+        inapte: COULEURS_UI.inapte,
+        "fond-inapte": COULEURS_UI.fondInapte,
         rdv: couleursRdv,
       },
       // « Angles arrondis à 10 » sur Canva
