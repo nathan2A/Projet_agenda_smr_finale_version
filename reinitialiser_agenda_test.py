@@ -1,3 +1,23 @@
+"""
+Réinitialise l'agenda de test et le fait planifier par OR-Tools (journée JOUR).
+
+    python reinitialiser_agenda_test.py
+
+ATTENTION : supprime TOUS les RDV de la base (pas seulement ceux de JOUR).
+À n'utiliser que sur une base de développement.
+
+1. Crée une demande « en_attente » par patient présent le JOUR, en faisant
+   tourner les types de RDV (sauf les visites) et en choisissant un soignant
+   adapté (kiné pour la rééducation, aide-soignant pour la toilette).
+2. Lance planifier_journee() puis enregistre les horaires trouvés.
+3. Tout se fait dans une transaction : en cas d'échec, rien n'est modifié.
+
+Seuls les soignants dont les horaires sont connus (kinés, ou équipe renseignée)
+reçoivent des demandes : lancer remplir_equipes.py après seed.py.
+
+Les fonctions est_...() ci-dessous sont des copies simplifiées de celles de
+app/services/planification.py.
+"""
 
 from datetime import date, datetime, time, timedelta
 

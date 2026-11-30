@@ -1,3 +1,11 @@
+"""
+Affiche dans le terminal les RDV de la journée JOUR (tableau texte).
+
+    python afficher_rdv.py
+
+Lecture seule. Pratique pour vérifier le résultat de
+reinitialiser_agenda_test.py ou d'une synchronisation.
+"""
 
 from datetime import date, datetime, time, timedelta
 

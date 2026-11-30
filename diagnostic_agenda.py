@@ -1,3 +1,13 @@
+"""
+Diagnostic rapide de la base et du solveur, en lecture seule.
+
+    python diagnostic_agenda.py
+
+Affiche le nombre de patients, soignants, types, lieux et RDV, la répartition
+des RDV par statut, puis le résultat de planifier_journee() pour le 20/10/2026
+(rien n'est enregistré). Utile quand « Synchroniser » ne donne pas le résultat
+attendu.
+"""
 
 from datetime import date
 

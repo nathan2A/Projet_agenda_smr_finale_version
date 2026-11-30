@@ -1,3 +1,11 @@
+"""
+Calcule le planning du 20/10/2026 et l'affiche, SANS rien enregistrer.
+
+    python test_planification.py
+
+Sert à vérifier rapidement que le solveur fonctionne sur les données de
+seed.py. Pour enregistrer, utiliser exemple_planification.py.
+"""
 
 from datetime import date
 

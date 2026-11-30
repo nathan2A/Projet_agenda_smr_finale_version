@@ -1,227 +1,130 @@
 """
-security.py — Gestion de la sécurité de l'API SMR Carhaix.
+Sécurité de l'API : mots de passe et jetons de connexion (JWT).
 
-OBJECTIF :
-Sécuriser l'authentification des utilisateurs de l'application.
+Ce fichier ne gère pas la connexion elle-même ; il fournit des outils à :
+    - app/routers/auth.py : vérifier le mot de passe, créer le jeton ;
+    - app/deps.py         : lire le jeton de chaque requête.
 
-Ce fichier contient :
-    1. Le chargement des variables d'environnement
-    2. La configuration des jetons JWT
-    3. La vérification des mots de passe
-    4. La création des jetons de connexion
-    5. La lecture et la validation des jetons
+Configuration : la variable SECRET_KEY doit être définie dans le fichier .env
+(jamais publiée dans GitLab). Sans elle, le serveur refuse de démarrer.
 
-IMPORTANT :
-Ce fichier ne gère pas directement la connexion.
-
-Il fournit des fonctions utilisées par :
-    - auth.py : authentification de l'utilisateur
-    - deps.py : identification de l'utilisateur connecté
+Remarque : un jeton reste valable jusqu'à son expiration. C'est app/deps.py
+qui refuse le jeton d'un compte archivé, en vérifiant l'utilisateur en base.
 """
 
-# --------------------------------------------------------------------------
-# Importation des bibliothèques
-# --------------------------------------------------------------------------
-
-# Permet de récupérer des variables d'environnement, notamment la clé secrète utilisée pour signer les JWT.
 import os
-# datetime : représente une date et une heure
-# timedelta : représente une durée
-# timezone : permet de travailler avec le fuseau UTC
 from datetime import datetime, timedelta, timezone
-# Optional[int] signifie que la fonction peut renvoyer un entier ou None.
 from typing import Optional
 
-# Bibliothèque utilisée pour vérifier les mots de passe à partir de leur empreinte cryptographique.
 import bcrypt
-# Bibliothèque utilisée pour créer et lire les JWT.
 import jwt
 
 
 # --------------------------------------------------------------------------
-# Chargement des variables d'environnement
+# Configuration
 # --------------------------------------------------------------------------
 try:
-    # python-dotenv permet de lire les variables présentes dans un fichier .env.
     from dotenv import load_dotenv
 
-    # Charge les variables du fichier .env dans l'environnement du programme.
     load_dotenv()
 except ImportError:  # le chargement du .env est peut-être fait ailleurs
-    # Si python-dotenv n'est pas installé, le programme continue.
-    # Les variables peuvent être déjà définies directement dans l'environnement du système.
+    # Sans python-dotenv, les variables doivent déjà être dans l'environnement
     pass
 
-# --------------------------------------------------------------------------
-# Configuration de la sécurité
-# --------------------------------------------------------------------------
-
-# Récupère la clé secrète définie dans l'environnement.
-# Cette clé permet de signer les jetons JWT et de vérifier qu'ils n'ont pas été modifiés.
-# Elle ne doit jamais être publiée dans GitLab.
+# Clé de signature des jetons. Si elle change, tous les jetons en cours
+# deviennent invalides (les utilisateurs doivent se reconnecter).
 SECRET_KEY = os.getenv("SECRET_KEY")
-# Vérifie qu'une clé secrète est disponible.
-# Sans elle, le serveur refuse de démarrer, ce qui évite de générer des jetons non sécurisés.
+# Refus de démarrer plutôt que de signer des jetons avec une clé vide
 if not SECRET_KEY:
     raise RuntimeError(
         "SECRET_KEY est absente de votre fichier .env. "
         "Ajoutez une ligne SECRET_KEY=... (voir le tuto, étape 2)."
     )
 
-# Algorithme cryptographique utilisé pour signer les JWT.
-# HS256 utilise une signature HMAC avec SHA-256 et la clé secrète partagée.
+# Signature HMAC-SHA256 avec la clé secrète
 ALGORITHME = "HS256"
-# Durée de validité d'un jeton en heures.
-# Ici, un jeton reste valide pendant 8 heures à partir de sa création.
 DUREE_JETON_HEURES = 8  # une journée de travail
 
 # --------------------------------------------------------------------------
-# vérification des mots de passe
+# Mots de passe
 # --------------------------------------------------------------------------
 
 def hacher_mot_de_passe(mot_de_passe: str) -> str:
+    """Calcule l'empreinte bcrypt d'un mot de passe, à stocker en base.
+
+    Un sel aléatoire est ajouté à chaque appel : deux utilisateurs avec le
+    même mot de passe ont des empreintes différentes. L'opération est à sens
+    unique (on ne peut pas retrouver le mot de passe).
+
+    Args:
+        mot_de_passe: mot de passe en clair.
+
+    Returns:
+        L'empreinte bcrypt, sous forme de texte.
     """
-    Transforme un mot de passe en empreinte (hash)
-    pour permettre son stockage sécurisé dans la base.
-
-    PARAMÈTRE :
-        mot_de_passe : mot de passe en clair à hacher.
-
-    RETOUR :
-        Une chaîne de caractères contenant le hash bcrypt.
-
-    Cette opération est à sens unique :
-    on ne peut pas retrouver directement le mot de passe
-    initial à partir de son empreinte.
-    """
-    # mot_de_passe.encode() :
-    # Convertit le mot de passe (str) en octets (bytes), car bcrypt travaille avec des données binaires.
-
-    # bcrypt.gensalt() :
-    # Génère un sel aléatoire.
-    # Le sel permet d'obtenir des empreintes différentes même lorsque deux utilisateurs ont le même mot de passe.
-
-    # bcrypt.hashpw() :
-    # Calcule l'empreinte cryptographique du mot de passe
-    # en utilisant le sel généré.
-
-    # .decode() :
-    # Convertit le résultat (bytes) en chaîne de caractères pour pouvoir l'enregistrer dans PostgreSQ
     return bcrypt.hashpw(mot_de_passe.encode(), bcrypt.gensalt()).decode()
 
 
 def verifier_mot_de_passe(mot_de_passe: str, hash_enregistre: str) -> bool:
-    """
-    Vérifie si le mot de passe saisi correspond à son empreinte enregistrée dans PostgreSQL.
+    """Indique si un mot de passe saisi correspond à l'empreinte enregistrée.
 
-    PARAMÈTRES :
-        mot_de_passe :
-            Mot de passe saisi lors de la connexion.
+    Args:
+        mot_de_passe: mot de passe saisi à la connexion.
+        hash_enregistre: empreinte lue dans la table utilisateurs.
 
-        hash_enregistre :
-            Empreinte du mot de passe enregistrée
-            dans la table utilisateurs.
-
-    RETOUR :
-        True  : le mot de passe est correct.
-        False : le mot de passe est incorrect
-                ou l'empreinte est mal formée.
-
-    Cette fonction ne récupère pas elle-même les données depuis la base.
+    Returns:
+        True si le mot de passe est correct ; False s'il est faux ou si
+        l'empreinte enregistrée est mal formée.
     """
     try:
-        # bcrypt travaille avec des octets (bytes).
-        # encode() convertit les chaînes de caractères Python en octets.
-        # checkpw() compare le mot de passe saisi avec l'empreinte stockée.
         return bcrypt.checkpw(mot_de_passe.encode(), hash_enregistre.encode())
-    except ValueError:  
-        # Si le hash enregistré est mal formé, la fonction considère le mot de passe comme invalide.
+    except ValueError:
+        # Empreinte mal formée en base : on refuse plutôt que de planter
         return False
 
 
 # --------------------------------------------------------------------------
-# Création d'un jeton jwt
+# Jetons JWT
 # --------------------------------------------------------------------------
 
 def creer_jeton(utilisateur_id: int) -> str:
+    """Crée le jeton de connexion d'un utilisateur, valable DUREE_JETON_HEURES.
+
+    Le jeton contient "sub" (identifiant de l'utilisateur) et "exp" (date
+    d'expiration, en UTC). Il est signé, mais pas chiffré : n'y mettre
+    aucune donnée confidentielle.
+
+    Args:
+        utilisateur_id: identifiant de l'utilisateur qui se connecte.
+
+    Returns:
+        Le jeton JWT, à envoyer ensuite dans l'en-tête
+        « Authorization: Bearer <jeton> ».
     """
-    Génère un jeton JWT signé.
-
-    PARAMÈTRE :
-        utilisateur_id :
-            Identifiant de l'utilisateur connecté.
-
-    RETOUR :
-        Une chaîne de caractères représentant
-        le jeton d'authentification.
-
-    Le jeton contient :
-        - sub : identifiant de l'utilisateur
-        - exp : date et heure d'expiration
-
-    Il est valable pendant 8 heures.
-    """
-    # Informations à inclure dans le jeton JWT.
-    # On appelle cet ensemble de données le payload
     contenu = {
-        # sub signifie "subject".
-        # Il permet d'identifier l'utilisateur auquel le jeton appartient.
-        # Il est converti en chaîne de caractères.
+        # "sub" (subject) : à qui appartient le jeton
         "sub": str(utilisateur_id),
-
-        # exp signifie "expiration".
-        # On récupère la date et l'heure actuelles en UTC, puis on ajoute 8 heures.
-        # Au-delà, le jeton sera refusé lors de sa vérification.
+        # "exp" : au-delà, jwt.decode refuse le jeton
         "exp": datetime.now(timezone.utc) + timedelta(hours=DUREE_JETON_HEURES),
     }
-    # jwt.encode() :
-    # 1. Prend les informations du jeton
-    # 2. Les signe avec SECRET_KEY
-    # 3. Utilise l'algorithme HS256
-    # 4. Renvoie le JWT sous forme de texte.
-    # Attention : le JWT est signé, mais son contenu n'est pas chiffré.
     return jwt.encode(contenu, SECRET_KEY, algorithm=ALGORITHME)
 
 
-# --------------------------------------------------------------------------
-# Lecture et validation d'un jeton jwt
-# --------------------------------------------------------------------------
-
 def lire_jeton(jeton: str) -> Optional[int]:
-    """
-    Vérifie un jeton JWT transmis par un utilisateur.
+    """Vérifie un jeton (signature, expiration) et renvoie l'identifiant qu'il contient.
 
-    PARAMÈTRE :
-        jeton :
-            Chaîne de caractères JWT.
+    Ne vérifie pas que l'utilisateur existe encore ni qu'il est actif :
+    c'est le rôle de app/deps.py.
 
-    RETOUR :
-        Identifiant de l'utilisateur si le jeton
-        est valide.
+    Args:
+        jeton: le JWT reçu dans la requête.
 
-        None si le jeton est invalide ou expiré.
-
-    Cette fonction vérifie notamment :
-        - La signature du jeton
-        - Sa date d'expiration, si présente
-        - La possibilité de récupérer un identifiant
-
-    Elle ne vérifie pas directement si l'utilisateur
-    existe toujours dans la base de données.
+    Returns:
+        L'identifiant de l'utilisateur, ou None si le jeton est expiré,
+        falsifié, mal formé ou sans champ "sub" valide.
     """
     try:
-        # jwt.decode() décode le jeton et vérifie sa signature avec SECRET_KEY.
-        # algorithms précise les algorithmes autorisés pour la vérification.
         contenu = jwt.decode(jeton, SECRET_KEY, algorithms=[ALGORITHME])
-        # Récupère l'identifiant de l'utilisateur depuis le champ "sub".
-        # int() transforme l'identifiant en entier.
         return int(contenu["sub"])
     except (jwt.PyJWTError, KeyError, ValueError):
-        # Cas possibles :
-        # - Jeton expiré
-        # - Signature invalide
-        # - Jeton mal formé
-        # - Champ "sub" absent
-        # - Identifiant non convertible en entier
-        # Dans ces situations, le jeton est refusé.
         return None

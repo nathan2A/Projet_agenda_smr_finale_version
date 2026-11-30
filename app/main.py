@@ -1,6 +1,16 @@
 """Point d'entrée de l'API FastAPI.
-Crée l'application, enregistre les routes de connexion,
-de rendez-vous et de référentiel.
+
+Crée l'application et enregistre les 7 routeurs (app/routers/) :
+    auth             /auth/...          connexion, « qui suis-je », mot de passe
+    referentiel      /patients, /soignants, /types-rdv, /lieux, /chambres
+    rdv              /rdv/...           consulter, créer, modifier, annuler des RDV
+    comptes          /utilisateurs/...  créer, modifier, archiver des profils
+    plan             /plan              chambres et séances en cours (onglet Unité)
+    synchronisation  /planification/synchroniser   relance le solveur OR-Tools
+    notifications    /notifications     pop-up « Ce RDV a été annulé par … »
+
+Lancement (depuis la racine du projet) : uvicorn app.main:app --reload
+Documentation interactive : http://127.0.0.1:8000/docs
 """
 
 from fastapi import FastAPI
@@ -17,4 +27,5 @@ app.include_router(notifications.router)
 
 @app.get("/")
 def accueil():
+    """Vérifie que le serveur répond (aucune connexion nécessaire)."""
     return {"message": "Bonjour, le logiciel fonctionne !"}

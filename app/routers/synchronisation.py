@@ -43,6 +43,7 @@ VERROU_SYNCHRONISATION = 718_204
 
 
 def _nb_en_attente(db: Session, jour: date) -> int:
+    """Nombre de RDV « en_attente » qui touchent ce jour (même partiellement)."""
     debut = datetime.combine(jour, time.min)
     return db.scalar(
         select(func.count(m.RDV.id)).where(
@@ -54,6 +55,12 @@ def _nb_en_attente(db: Session, jour: date) -> int:
 
 
 def _synchroniser_jour(db: Session, jour: date) -> schemas.JourSynchroniseOut:
+    """Lance le solveur sur un jour et enregistre le résultat s'il est valide.
+
+    Aucun RDV n'est placé avant l'heure actuelle (pas_avant). Si un autre
+    utilisateur a modifié l'agenda pendant le calcul (ConflitConcurrent), rien
+    n'est enregistré et le jour est renvoyé avec le statut "conflit".
+    """
     en_attente = _nb_en_attente(db, jour)
     if en_attente == 0:
         return schemas.JourSynchroniseOut(jour=jour, statut="rien_a_planifier")

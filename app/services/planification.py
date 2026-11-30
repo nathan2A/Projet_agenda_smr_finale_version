@@ -116,12 +116,18 @@ HORIZON = MINUTES_PAR_JOUR // GRANULARITE  # nombre de tranches dans la journée
 # --------------------------------------------------------------------------
 # Fonctions utilitaires (conservées de la première version)
 # --------------------------------------------------------------------------
+# Les fonctions est_...() reconnaissent un type, une profession ou un lieu à
+# des mots-clés dans son libellé (casse ignorée). Renommer un libellé dans la
+# base (ou dans data/donnees_v1.xlsx) peut donc changer le comportement du
+# solveur et des conflits.
 
 def minutes_depuis_minuit(dt: datetime) -> int:
+    """Ex. 09:30 -> 570."""
     return dt.hour * 60 + dt.minute
 
 
 def est_type(libelle: str, *mots: str) -> bool:
+    """Vrai si le libellé contient l'un des mots (casse ignorée, accents NON ignorés)."""
     texte = (libelle or "").casefold()
     return any(mot.casefold() in texte for mot in mots)
 
@@ -151,6 +157,8 @@ def est_kine(soignant: Soignant) -> bool:
 
 
 def est_aide_soignant(soignant: Soignant) -> bool:
+    # Attention : "as" est cherché comme morceau de texte, il est donc aussi
+    # trouvé dans des professions comme « assistante sociale ».
     return est_type(
         soignant.profession,
         "aide-soignante",
@@ -160,6 +168,7 @@ def est_aide_soignant(soignant: Soignant) -> bool:
 
 
 def est_plateau(lieu: Lieu) -> bool:
+    """Plateau de rééducation / kiné : lieu partagé, limité à CAPACITE_PLATEAU personnes."""
     return "plateau" in lieu.libelle.casefold() and (
         "rééduc" in lieu.libelle.casefold()
         or "reeduc" in lieu.libelle.casefold()
@@ -169,6 +178,7 @@ def est_plateau(lieu: Lieu) -> bool:
 
 
 def date_heure(jour: date, minute: int) -> datetime:
+    """Inverse de minutes_depuis_minuit : (jour, 570) -> jour à 09:30."""
     return datetime.combine(jour, time()) + timedelta(minutes=minute)
 
 
@@ -197,6 +207,7 @@ def _tranches_haut(minutes: float) -> int:
 
 
 def _hhmm(tranche: int) -> str:
+    """Numéro de tranche -> « HHhMM », pour les messages."""
     minutes = tranche * GRANULARITE
     return f"{minutes // 60:02d}h{minutes % 60:02d}"
 
@@ -329,6 +340,7 @@ class Incoherence:
 
 @dataclass
 class PropositionRDV:
+    """Horaire proposé par le solveur pour un RDV en attente (pas encore enregistré)."""
     rdv_id: int
     patient_id: Optional[int]
     soignant_ids: list[int]
@@ -381,6 +393,7 @@ class ResultatPlanification:
 
     @property
     def solution_valide(self) -> bool:
+        """Vrai si le solveur a trouvé une solution ET si la vérification Python l'accepte."""
         return self.statut in ("optimal", "faisable") and not self.erreurs_verification
 
     def vers_dict(self) -> dict:
@@ -449,6 +462,7 @@ def _fusionner(occupations: list[_Occupation]) -> list[tuple[int, int]]:
 
 
 def _chevauchements(occupations: list[_Occupation]) -> list[tuple[_Occupation, _Occupation]]:
+    """Toutes les paires d'occupations qui se recouvrent (tri puis balayage)."""
     paires = []
     triees = sorted(occupations, key=lambda o: (o.debut, o.fin))
     for i, a in enumerate(triees):
@@ -486,6 +500,7 @@ class PlanificateurJournee:
         self._reinitialiser()
 
     def _reinitialiser(self):
+        """Remet à zéro le modèle et les résultats : chaque appel à planifier() repart de la base."""
         self.incoherences: list[Incoherence] = []
         self.ignores: list[dict] = []
         self.model = cp_model.CpModel() if ORTOOLS_DISPONIBLE else None
@@ -594,6 +609,7 @@ class PlanificateurJournee:
         return max(0, d), min(HORIZON, max(f, d + 1))
 
     def priorite(self, rdv: RDV) -> int:
+        """Priorité du RDV : la plus forte entre celle du RDV, de son patient et de son type (0 par défaut)."""
         return max(
             self.config.priorites_rdv.get(rdv.id, 0),
             self.config.priorites_patient.get(rdv.patient_id, 0) if rdv.patient_id else 0,
@@ -601,6 +617,11 @@ class PlanificateurJournee:
         )
 
     def capacite(self, lieu: Lieu) -> Optional[int]:
+        """Nombre de personnes simultanées dans ce lieu, ou None si illimité.
+
+        Ordre : valeur de la configuration (capacites_lieux), sinon
+        CAPACITE_PLATEAU pour un plateau, sinon pas de limite.
+        """
         if _cle(lieu.libelle) in self._capacites:
             return self._capacites[_cle(lieu.libelle)]
         if est_plateau(lieu):
@@ -1014,6 +1035,11 @@ class PlanificateurJournee:
                     )
 
     def _ordonner(self, nom, debut_a, fin_a, debut_b, fin_b, ecart_ab: int, ecart_ba: int):
+        """Contrainte : A et B ne se chevauchent pas ET respectent un écart (en tranches).
+
+        Une variable booléenne choisit l'ordre : A avant B (écart ecart_ab) ou
+        B avant A (écart ecart_ba). Écarts nuls : rien à ajouter, AddNoOverlap suffit.
+        """
         if ecart_ab == 0 and ecart_ba == 0:
             return  # AddNoOverlap suffit
         a_avant_b = self.model.NewBoolVar(f"ordre_{nom}")
@@ -1326,6 +1352,7 @@ class PlanificateurJournee:
         return resultat
 
     def _echec(self, statut: str, message: str, etapes: Optional[list] = None) -> ResultatPlanification:
+        """Résultat sans solution, qui garde les incohérences et RDV ignorés déjà trouvés."""
         return ResultatPlanification(
             statut=statut, message=message, incoherences=self.incoherences, ignores=self.ignores,
             etapes=etapes or [], empreinte_fixes=getattr(self, "empreinte_fixes", ()),
