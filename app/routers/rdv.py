@@ -9,8 +9,8 @@ Un RDV a zéro, un ou plusieurs soignants, et zéro ou un patient
 
 Droits :
 - Patient : voit UNIQUEMENT ses propres RDV. Il peut créer des RDV de type
-  « Visite » ou « RDV extérieur » pour lui-même, sans soignant, et modifier ou annuler les visites
-  qu'il a créées lui-même. Rien d'autre.
+  « Visite » ou « RDV extérieur » pour lui-même, sans soignant, et modifier ou
+  annuler ces RDV s'il les a créés lui-même (voir _patient_peut_gerer). Rien d'autre.
 - Soignant et administrateur : voient tous les RDV, peuvent créer, modifier, annuler.
 
 Conflits : après une création ou une modification, la réponse contient la liste
@@ -48,6 +48,7 @@ CHARGER_LIENS = (
 
 
 def _rdv_ou_404(db: Session, rdv_id: int) -> m.RDV:
+    """Le RDV demandé, avec ses liens déjà chargés (CHARGER_LIENS) ; 404 sinon."""
     rdv = db.scalar(select(m.RDV).options(*CHARGER_LIENS).where(m.RDV.id == rdv_id))
     if rdv is None:
         raise HTTPException(status_code=404, detail=f"RDV {rdv_id} introuvable.")
@@ -122,7 +123,10 @@ def lister_rdv(
     db: Session = Depends(get_db),
     utilisateur: m.Utilisateur = Depends(utilisateur_courant),
 ):
-    """Liste des RDV, triés par date. Un patient ne voit que les siens."""
+    """Liste des RDV, triés par date. Un patient ne voit que les siens.
+
+    Les RDV des patients archivés (profil supprimé) ne sont jamais renvoyés.
+    """
     if isinstance(utilisateur, m.Patient):
         if patient_id is not None and patient_id != utilisateur.id:
             raise HTTPException(
@@ -168,7 +172,8 @@ def creer_rdv(
 ):
     """Crée un RDV. Le créateur est la personne connectée.
 
-    Soignant : tout type de RDV. Patient : une visite pour lui-même, sans soignant.
+    Soignant : tout type de RDV. Patient : une visite ou un RDV extérieur pour
+    lui-même, sans soignant.
     """
     valeurs = donnees.model_dump()
     _verifier_liens(db, valeurs)
@@ -205,8 +210,8 @@ def modifier_rdv(
 ):
     """Modifie un RDV, par exemple pour le décaler.
 
-    Soignant : tout RDV. Patient : seulement les visites qu'il a créées, sans
-    changer de patient, de type, ni ajouter de soignant.
+    Soignant : tout RDV. Patient : seulement les visites et RDV extérieurs qu'il
+    a créés, sans changer de patient, de type, ni ajouter de soignant.
     """
     rdv = _rdv_ou_404(db, rdv_id)
     changements = donnees.model_dump(exclude_unset=True)
@@ -290,7 +295,8 @@ def annuler_rdv(
 ):
     """Annule un RDV : on change son statut, on ne le supprime jamais.
 
-    Soignant : tout RDV. Patient : seulement les visites qu'il a créées.
+    Soignant : tout RDV. Patient : seulement les visites et RDV extérieurs
+    qu'il a créés.
     Le patient et les soignants concernés sont prévenus (sauf si notifier=false).
     """
     rdv = _rdv_ou_404(db, rdv_id)
@@ -312,7 +318,10 @@ def terminer_rdv(
     db: Session = Depends(get_db),
     soignant: m.Soignant = Depends(soignant_connecte),
 ):
-    """Marque la séance comme réalisée (le bouton « séance terminée » de l'interface)."""
+    """Marque la séance comme réalisée (le bouton « séance terminée » de l'interface).
+
+    Réservé aux soignants. 409 si le RDV est annulé.
+    """
     rdv = _rdv_ou_404(db, rdv_id)
     if rdv.statut == m.STATUT_ANNULE:
         raise HTTPException(status_code=409, detail="Ce RDV est annulé, il ne peut pas être terminé.")

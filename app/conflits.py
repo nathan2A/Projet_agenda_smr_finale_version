@@ -45,6 +45,7 @@ HORAIRES_PAR_PROFESSION = [
 
 
 def _heure(minutes: int) -> time:
+    """Minutes depuis minuit -> heure (ex. 390 -> 06:30)."""
     return time(minutes // 60, minutes % 60)
 
 # Plages repas à garder libres pour les patients
@@ -56,6 +57,7 @@ STATUTS_ACTIFS = (m.STATUT_PLANIFIE,)
 
 
 def _normaliser(texte: str) -> str:
+    """Minuscules sans accents, pour comparer des libellés (« Infirmière » -> « infirmiere »)."""
     sans_accents = unicodedata.normalize("NFD", texte or "")
     return "".join(c for c in sans_accents if unicodedata.category(c) != "Mn").lower()
 
@@ -82,6 +84,7 @@ def horaires_de(soignant: m.Soignant):
 
 
 def _chevauche(a_debut, a_fin, b_debut, b_fin) -> bool:
+    """Vrai si les deux créneaux se recouvrent. Bout à bout (fin = début) ne compte pas."""
     return a_debut < b_fin and b_debut < a_fin
 
 

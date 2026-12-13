@@ -15,23 +15,26 @@ Le fichier contient :
 Chaque classe représente une entité du modèle de données.
 
 Les relations permettent de savoir :
-    - Quel patient est concerné par un RDV
-    - Quel soignant réalise l'intervention
+    - Quel patient est concerné par un RDV (éventuellement aucun)
+    - Quels soignants réalisent l'intervention (zéro, un ou plusieurs)
     - Qui a créé le RDV
     - Où et quand se déroule le RDV
     - Quel type d'intervention est prévu
 
-Traduction du diagramme UML v1 :
+Diagramme UML (à jour depuis la migration 8e4a2c6d9f15, 26/11/2026) :
 
     Utilisateur  <|--  Soignant  <|--  Administrateur
     Utilisateur  <|--  Patient
 
-    Patient  * --> 1  Chambre        (occupe)
-    RDV      * --> 1  Utilisateur    (créé par)
-    RDV      * --> 1  Soignant       (réalisé par)
-    RDV      * --> 1  Patient        (concerne)
-    RDV      * --> 1  TypeRDV        (est de type)
-    RDV      * --> 1  Lieu           (se déroule en)
+    Patient       *    --> 0..1  Chambre        (occupe)
+    RDV           *    --> 1     Utilisateur    (créé par)
+    RDV           *    --> 0..1  Utilisateur    (annulé par)
+    RDV           *    --> *     Soignant       (réalisé par, table rdv_soignants)
+    RDV           *    --> 0..1  Patient        (concerne)
+    RDV           *    --> 1     TypeRDV        (est de type)
+    RDV           *    --> 1     Lieu           (se déroule en)
+    Notification  *    --> 1     Utilisateur    (destinataire)
+    Notification  *    --> 0..1  RDV            (concerne)
 
 Choix techniques :
 - L'héritage est "joined" : une table `utilisateurs` commune, plus une table
@@ -40,26 +43,26 @@ Choix techniques :
   table à lui, il est reconnu grâce à la colonne `role` de `utilisateurs`.
 - Le statut d'un RDV est un simple texte (pas un "enum" PostgreSQL) pour
   simplifier les migrations Alembic.
+- Un profil n'est jamais effacé : « supprimer » le passe à actif = False
+  (voir app/routers/comptes.py), pour garder l'historique des RDV.
+- Toute modification de ce fichier doit être accompagnée d'une migration
+  Alembic (alembic revision --autogenerate -m "...").
 """
 
-# --------------------------------------------------------------------------
-# Importation des bibliothèques
-# --------------------------------------------------------------------------
 from sqlalchemy import (
-    CheckConstraint,     # Vérifie une condition dans la base
-    Column,              # Définit une colonne de table
-    Date,                # Stocke une date sans heure
-    DateTime,            # Stocke une date et une heure
-    ForeignKey,          # Crée un lien entre deux tables
-    Integer,             # Nombre entier
-    String,              # Chaîne de caractères de taille limitée
-    Table,               # Table d'association (sans classe Python)
-    Text,                # Texte libre
+    CheckConstraint,
+    Column,
+    Date,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Table,
+    Text,
 )
 from sqlalchemy.orm import relationship
 
-# Base commune dont héritent les modèles SQLAlchemy
-# Définie dans le fichier database.py
+# Base commune des modèles (app/database.py)
 from app.database import Base
 from sqlalchemy import Boolean
 
@@ -100,29 +103,25 @@ class Utilisateur(Base):
         - Un login
         - Un mot de passe haché
         - Un rôle
+        - Des coordonnées facultatives (date de naissance, email, téléphone)
+        - Un indicateur « actif » (faux = profil archivé)
 
     Les patients, soignants et administrateurs
     héritent de cette classe.
     """
 
-    # Nom de la table PostgreSQL
     __tablename__ = "utilisateurs"
 
-    # Identifiant unique de chaque utilisateur
-    # primary_key=True : clé primaire de la table
     id = Column(Integer, primary_key=True)
 
-    # Informations personnelles obligatoires
-    # nullable=False : le champ ne peut pas être NULL
     nom = Column(String(100), nullable=False)
     prenom = Column(String(100), nullable=False)
 
-    # Identifiant utilisé pour se connecter
-    # unique=True : deux utilisateurs ne peuvent pas avoir le même login
+    # Identifiant de connexion. Il reste réservé après archivage du profil,
+    # car l'historique des RDV y fait référence.
     login = Column(String(255), nullable=False, unique=True)
 
-    # Le mot de passe n'est jamais stocké en clair.
-    # On conserve uniquement son empreinte (hash).
+    # Seule l'empreinte bcrypt est stockée (voir app/security.py)
     mot_de_passe_hash = Column(String(255), nullable=False)  # jamais en clair
     
     # Coordonnées facultatives (affichées dans les fiches profil)
@@ -135,25 +134,17 @@ class Utilisateur(Base):
     # RDV reste dans la base.
     actif = Column(Boolean, nullable=False, default=True, server_default="true")
 
-    # Colonne qui indique de quel type est l'utilisateur
-    # Détermine si l'utilisateur est un patient, un soignant ou un administrateur.
+    # « patient », « soignant » ou « administrateur » : SQLAlchemy s'en sert
+    # pour instancier la bonne sous-classe (héritage polymorphe)
     role = Column(String(30), nullable=False)
 
-    # Configuration de l'héritage SQLAlchemy.
-    # polymorphic_on : colonne permettant de déterminer la classe réelle de l'utilisateur.
-    # polymorphic_identity : valeur correspondant à cette classe générale.
     __mapper_args__ = {
         "polymorphic_on": role,
         "polymorphic_identity": "utilisateur",
     }
 
     def __repr__(self):
-        """
-        Fournit une représentation lisible de l'objet.
-
-        Utile lors du débogage pour identifier facilement
-        un utilisateur.
-        """
+        """Représentation lisible pour le débogage, ex. <Patient 12 Jean DUPONT>."""
         return f"<{self.__class__.__name__} {self.id} {self.prenom} {self.nom}>"
 
 
@@ -178,15 +169,16 @@ class Soignant(Utilisateur):
 
     __tablename__ = "soignants"
 
-    # L'identifiant du soignant est aussi un identifiant de la table utilisateurs.
-    # ForeignKey : établit une référence vers utilisateurs.id.
+    # Même identifiant que dans la table utilisateurs (héritage « joined »)
     id = Column(Integer, ForeignKey("utilisateurs.id"), primary_key=True)
 
-    # Profession exercée par le soignant
     profession = Column(String(100), nullable=False)  # kiné, IDE, EAPA, ergo...
+    # Équipe de travail : "matin", "apres_midi" ou "jour". Fixe les horaires
+    # utilisés par le solveur et par le conflit HORS_HORAIRES
+    # (HORAIRES_EQUIPE dans app/services/planification.py). Les kinés ont
+    # toujours 9h-18h ; si l'équipe est vide, voir app/conflits.py.
     equipe = Column(String(20), nullable=True)
 
-    # Identifie ce modèle comme un soignant
     __mapper_args__ = {"polymorphic_identity": ROLE_SOIGNANT}
 
     # RDV dont ce soignant est l'un des intervenants
@@ -238,25 +230,24 @@ class Patient(Utilisateur):
     d'Utilisateur ainsi que :
         - Sa date d'arrivée
         - Sa date de départ prévue
-        - Sa chambre éventuelle
+        - Sa chambre éventuelle (aucune = hôpital de jour, onglet « HDJ »)
+        - Son aptitude à la pratique (Apte / Inapte) et une description de
+          son état, réservées aux soignants (jamais renvoyées par /auth/moi)
 
     Un patient peut avoir plusieurs rendez-vous.
     """
     __tablename__ = "patients"
 
-    # Identifiant partagé avec la table utilisateurs
+    # Même identifiant que dans la table utilisateurs (héritage « joined »)
     id = Column(Integer, ForeignKey("utilisateurs.id"), primary_key=True)
-    # Date d'arrivée du patient dans le service
+    # Date d'arrivée dans le service
     date_arrivee = Column(Date, nullable=False)
-
-    # Date de départ prévue.
-    # nullable=True : la date peut être inconnue.
+    # Date de départ prévue (peut être inconnue)
     date_depart_prevue = Column(Date, nullable=True)
-    # Référence vers la chambre occupée.
-    # La chambre est facultative : certains patients peuvent ne pas en avoir,notamment en hospitalisation de jour.
-    # Nullable : un patient peut ne pas (encore) avoir de chambre (ex. hôpital de jour)
+    # Chambre facultative : un patient peut ne pas (encore) en avoir,
+    # notamment en hospitalisation de jour
     chambre_id = Column(Integer, ForeignKey("chambres.id"), nullable=True)
-    # Patient autonome (utilisé par la planification)
+    # Patient autonome. Pas encore pris en compte par le solveur (V1).
     autonome = Column(Boolean, nullable=False, default=False)
     # Apte à la pratique (bouton « Apte / Inapte » des soignants). Reste
     # « Inapte » tant qu'un soignant ne le remet pas « Apte ».
@@ -266,17 +257,12 @@ class Patient(Utilisateur):
     # par les soignants uniquement.
     description_etat = Column(Text, nullable=True)
 
-    # Permet à SQLAlchemy d'identifier un patient
     __mapper_args__ = {"polymorphic_identity": ROLE_PATIENT}
 
-    # Association entre un patient et sa chambre
-    # patient.chambre permet d'accéder directement
-    # à l'objet Chambre correspondant.
+    # patient.chambre : objet Chambre (ou None)
     chambre = relationship("Chambre", back_populates="patients")
 
-    # Association entre un patient et ses RDV
-    # patient.rdvs permet de récupérer les
-    # interventions concernant ce patient.
+    # patient.rdvs : tous les RDV de ce patient, y compris annulés et passés
     rdvs = relationship(
         "RDV", back_populates="patient", foreign_keys="RDV.patient_id"
     )
@@ -305,14 +291,10 @@ class Chambre(Base):
 
     __tablename__ = "chambres"
 
-    # Identifiant interne de la chambre
     id = Column(Integer, primary_key=True)
-    # Numéro unique dans le modèle actuel
     numero = Column(Integer, nullable=False, unique=True)
-    # Étage où se trouve la chambre
     etage = Column(Integer, nullable=False)
     # Relation inverse de Patient.chambre
-    # chambre.patients donne accès à la liste des patients associés à cette chambre.
     patients = relationship("Patient", back_populates="chambre")
 
 # --------------------------------------------------------------------------
@@ -336,9 +318,7 @@ class Lieu(Base):
 
     __tablename__ = "lieux"
 
-    # Identifiant unique
     id = Column(Integer, primary_key=True)
-    # Nom du lieu, obligatoirement unique
     libelle = Column(String(100), nullable=False, unique=True)
 
     # Tous les rendez-vous associés à ce lieu
@@ -369,28 +349,23 @@ class TypeRDV(Base):
 
     __tablename__ = "types_rdv"
 
-    # Identifiant du type de rendez-vous
     id = Column(Integer, primary_key=True)
-    # Intitulé unique de l'intervention
+    # Intitulé unique. Certaines règles reconnaissent un type à son libellé
+    # (ex. « Visite », « RDV extérieur » dans routers/rdv.py) : le renommer
+    # peut changer le comportement de l'API.
     libelle = Column(String(100), nullable=False, unique=True)
-    # Couleur par défaut en notation hexadécimale.
-    # Exemple : "#3B82F6" correspond à un bleu.
-    # String(7) fixe la longueur maximale, mais ne vérifie pas le format hexadécimal.
+    # Couleur hexadécimale "#RRGGBB" (le format n'est pas vérifié en base)
     couleur = Column(String(7), nullable=False, default="#888888")  # ex. "#3B82F6"
-    
-     # Durée habituelle de l'intervention en minutes.
-    # Par défaut : 30 minutes.
-    # Ce paramètre n'impose pas automatiquement la durée des RDV qui utilisent ce type.
+
+    # Durée habituelle en minutes. Valeur proposée à la création d'un RDV,
+    # elle n'impose pas la durée des RDV de ce type.
     duree_par_defaut = Column(Integer, nullable=False, default=30)  # en minutes
 
     # Relation avec les RDV de ce type
     rdvs = relationship("RDV", back_populates="type")
 
 # --------------------------------------------------------------------------
-# Rendez-vous
-# --------------------------------------------------------------------------
-# --------------------------------------------------------------------------
-# Association RDV <-> soignants
+# Rendez-vous et association RDV <-> soignants
 # --------------------------------------------------------------------------
 
 # Table d'association : une ligne par couple (RDV, soignant).
@@ -424,71 +399,60 @@ class RDV(Base):
     Un RDV a au moins un patient ou un soignant (vérifié par l'API).
     Un RDV de groupe (plusieurs patients) reste un RDV par patient.
     Un RDV sans patient (ex. staff, transmissions) n'apparaît dans aucun agenda patient.
+
+    Statuts : "planifie" (horaire fixé), "en_attente" (horaire provisoire, à
+    placer par le solveur au prochain « Synchroniser »), "realise", "annule".
     """
     __tablename__ = "rdv"
 
-    # Contrainte appliquée directement dans PostgreSQL.
-    # Empêche qu'un rendez-vous se termine avant son heure de début ou à la même heure.
-    # Ne vérifie pas les chevauchements entre RDV.
+    # Contrainte PostgreSQL : fin strictement après début.
+    # Les chevauchements entre RDV ne sont pas interdits en base : ce sont des
+    # avertissements calculés par app/conflits.py.
     __table_args__ = (
         CheckConstraint("fin > debut", name="ck_rdv_fin_apres_debut"),
     )
 
-    # Identifiant unique du rendez-vous
     id = Column(Integer, primary_key=True)
-    # Date et heure de début
-    # index=True : crée un index pour accélérer certaines recherches sur cette colonne.
+    # Indexé : les agendas filtrent toujours sur une période
     debut = Column(DateTime, nullable=False, index=True)
-    # Date et heure de fin
     fin = Column(DateTime, nullable=False)
-    # État du rendez-vous
-    # Par défaut, un RDV créé est "planifie".
-    # Cette colonne n'impose pas à elle seule l'utilisation exclusive des statuts définis.
+    # Une des valeurs de STATUTS_RDV (non vérifié en base)
     statut = Column(String(20), nullable=False, default=STATUT_PLANIFIE)
-    # Informations complémentaires facultatives
+    # Texte libre. Le frontend y range « Descriptif » et « Préparation
+    # antérieure », séparés (voir decouperCommentaire dans adaptateurs.ts)
     commentaire = Column(Text, nullable=True)
 
     # --------------------------------------------------------------------------
-    # clef étrangère
+    # Clés étrangères
     # --------------------------------------------------------------------------
 
-    # Utilisateur ayant créé le rendez-vous
     createur_id = Column(Integer, ForeignKey("utilisateurs.id"), nullable=False)
-    # Patient concerné par le rendez-vous (facultatif : RDV entre soignants)
+    # Patient concerné, facultatif (RDV entre soignants : staff, transmissions).
     # Les soignants sont dans la table d'association rdv_soignants.
     patient_id = Column(Integer, ForeignKey("patients.id"), nullable=True, index=True)
-    # Type d'intervention prévu
     type_id = Column(Integer, ForeignKey("types_rdv.id"), nullable=False)
-    # Lieu où se déroule l'intervention
     lieu_id = Column(Integer, ForeignKey("lieux.id"), nullable=False)
     # Personne qui a annulé le RDV (vide tant qu'il n'est pas annulé)
     annule_par_id = Column(Integer, ForeignKey("utilisateurs.id"), nullable=True)
 
 
     # --------------------------------------------------------------------------
-    # relations sqlalachemy
+    # Relations SQLAlchemy
     # --------------------------------------------------------------------------
-    
-    # Accès à l'utilisateur créateur du rendez-vous
-    # Exemple : rdv.createur.nom
+
+    # rdv.createur : l'utilisateur qui a créé le RDV
     createur = relationship("Utilisateur", foreign_keys=[createur_id])
-    # Personne qui a annulé le rendez-vous (None s'il n'est pas annulé)
+    # rdv.annule_par : la personne qui a annulé le RDV (None s'il n'est pas annulé)
     annule_par = relationship("Utilisateur", foreign_keys=[annule_par_id])
-    # Accès aux soignants qui réalisent l'intervention (liste, éventuellement vide)
-    # Exemple : [s.nom for s in rdv.soignants]
+    # rdv.soignants : liste des soignants, éventuellement vide
     soignants = relationship(
         "Soignant", secondary="rdv_soignants", back_populates="rdvs"
     )
-    # Accès au patient concerné
-    # Exemple : rdv.patient.nom
+    # rdv.patient : le patient, ou None
     patient = relationship(
         "Patient", back_populates="rdvs", foreign_keys=[patient_id]
     )
-    # Accès au type de rendez-vous
-    # Exemple : rdv.type.libelle
     type = relationship("TypeRDV", back_populates="rdvs")
-    # Accès au lieu d'intervention
-    # Exemple : rdv.lieu.libelle
     lieu = relationship("Lieu", back_populates="rdvs")
 
 

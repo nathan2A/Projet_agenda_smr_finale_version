@@ -1,3 +1,14 @@
+"""
+EXEMPLE DE DÉCOUVERTE D'OR-TOOLS, NON UTILISÉ PAR L'APPLICATION.
+
+Petit problème d'ordonnancement générique (Alice, Bob, Claire ; tâches
+Conception -> Développement -> Tests), écrit au début du projet pour prendre
+en main CP-SAT. Aucun fichier ne l'importe.
+
+La vraie planification est dans app/services/planification.py.
+Ce fichier peut être supprimé ou déplacé hors du dossier app/.
+"""
+
 from ortools.sat.python import cp_model
 
 def creer_planning():

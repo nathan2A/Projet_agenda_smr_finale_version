@@ -10,6 +10,11 @@ Le fichier contient :
     2. Les schémas d'authentification
     3. Les schémas de sortie (lecture des données)
     4. Les schémas d'entrée (création et modification)
+    5. La gestion des comptes (création, modification, bilan de suppression)
+    6. Le plan du service (onglet Unité) et la synchronisation (solveur)
+
+Les docstrings des classes apparaissent comme descriptions dans /docs
+(rubrique « Schemas ») : les garder à jour.
 
 IMPORTANT :
 Un schéma Pydantic ne crée pas de table PostgreSQL.
@@ -455,13 +460,14 @@ class RDVModification(Schema):
 
 
 # --------------------------------------------------------------------------
-# Gestion des comptes (administrateur)
+# Gestion des comptes (ouverte à tous les soignants depuis le 12/11/2026)
 # --------------------------------------------------------------------------
 
 Role = Literal["patient", "soignant", "administrateur"]
 
 
 def _mot_de_passe_valide(valeur: str) -> str:
+    """8 caractères minimum ; 72 octets maximum (au-delà, bcrypt ignore la fin)."""
     if len(valeur) < 8:
         raise ValueError("Le mot de passe doit faire au moins 8 caractères.")
     if len(valeur.encode()) > 72:
@@ -502,10 +508,18 @@ def _email_valide(valeur: Optional[str]) -> Optional[str]:
 
 
 def _texte_ou_none(valeur: Optional[str]) -> Optional[str]:
+    """Espaces retirés ; un texte vide devient None."""
     return valeur.strip() if valeur and valeur.strip() else None
 
 
 class CompteCreation(Schema):
+    """Création d'un profil (POST /utilisateurs).
+
+    Champs obligatoires selon le rôle (vérifiés par champs_selon_le_role) :
+    soignant / administrateur : profession ; patient : date_arrivee.
+    Le login est mis en minuscules ; le mot de passe fait 8 caractères minimum.
+    """
+
     role: Role
     login: str = Field(min_length=3, max_length=255)
     nom: str = Field(min_length=1, max_length=100)
@@ -637,6 +651,8 @@ class SuppressionOut(Schema):
 
 
 class MotDePasseChangement(Schema):
+    """Changement de son propre mot de passe (POST /auth/mot-de-passe)."""
+
     ancien: str
     nouveau: str
 
@@ -659,6 +675,8 @@ class NotificationRdv(Schema):
 
 
 class NotificationOut(Schema):
+    """Une notification non lue (GET /notifications), affichée en pop-up jusqu'à « J'ai compris »."""
+
     id: int
     message: str
     creee_le: datetime
@@ -670,6 +688,8 @@ class NotificationOut(Schema):
 # --------------------------------------------------------------------------
 
 class RDVResume(Schema):
+    """Séance en cours d'un patient, version courte (sans patient ni créateur)."""
+
     id: int
     debut: datetime
     fin: datetime
@@ -680,11 +700,15 @@ class RDVResume(Schema):
 
 
 class PatientPlan(Schema):
+    """Un patient présent, et sa séance en cours (None s'il n'est pas en soin)."""
+
     patient: PatientResume
     rdv_en_cours: Optional[RDVResume] = None
 
 
 class ChambrePlan(Schema):
+    """Une chambre et les patients présents qui l'occupent (liste éventuellement vide)."""
+
     id: int
     numero: int
     etage: int
@@ -692,6 +716,12 @@ class ChambrePlan(Schema):
 
 
 class PlanOut(Schema):
+    """Réponse de GET /plan : situation du service à un instant donné.
+
+    hors_chambre : patients sans chambre (ex. hospitalisation de jour), listés
+    seulement s'ils sont en séance à cet instant.
+    """
+
     moment: datetime
     chambres: list[ChambrePlan]
     hors_chambre: list[PatientPlan]
@@ -708,12 +738,19 @@ class SynchronisationDemande(Schema):
 
 
 class IncoherenceOut(Schema):
+    """Problème détecté dans les données par le solveur (jamais corrigé automatiquement).
+
+    gravite : "info", "avertissement" ou "bloquant".
+    """
+
     code: str
     gravite: str
     message: str
 
 
 class RdvIgnoreOut(Schema):
+    """RDV en attente écarté de la planification (ex. soignant sans horaire connu)."""
+
     rdv_id: int
     raison: str
 
@@ -734,6 +771,8 @@ class JourSynchroniseOut(Schema):
 
 
 class SynchronisationOut(Schema):
+    """Réponse de POST /planification/synchroniser : bilan global et détail par jour."""
+
     du: date
     au: date
     total_planifies: int

@@ -37,15 +37,29 @@ STATUTS_A_VENIR = (m.STATUT_PLANIFIE, m.STATUT_EN_ATTENTE)
 
 
 def _nom(personne) -> str:
+    """« NOM Prénom », comme à l'affichage du frontend (utils/noms.ts)."""
     prenom = "-".join(p.capitalize() for p in (personne.prenom or "").split("-"))
     return f"{(personne.nom or '').upper()} {prenom}".strip()
 
 
 def _cle_seance(rdv: m.RDV) -> tuple:
+    """Clé commune aux RDV d'une même séance de groupe (un RDV par patient) :
+    même horaire, même type, même lieu, mêmes soignants."""
     return (rdv.debut, rdv.fin, rdv.type_id, rdv.lieu_id, tuple(sorted(s.id for s in rdv.soignants)))
 
 
 class TransfertRdv:
+    """Transfert des RDV à venir d'un soignant archivé (une instance par transfert).
+
+    Utilisation : TransfertRdv(db, soignant, maintenant).executer(), ou plus
+    simplement la fonction transferer_rdv() en bas du fichier.
+
+    Attributs :
+        soignant: le soignant dont le profil est supprimé.
+        maintenant: limite entre RDV passés (inchangés) et à venir (transférés).
+        bilan: résultat par RDV, indexé par rdv_id (voir _noter).
+    """
+
     def __init__(self, db: Session, soignant: m.Soignant, maintenant: datetime):
         self.db = db
         self.soignant = soignant
@@ -63,6 +77,11 @@ class TransfertRdv:
         ]
 
     def _occupations(self, soignant: m.Soignant, jour: date) -> list[m.RDV]:
+        """RDV « planifie » de ce soignant qui touchent ce jour.
+
+        Relu en base à chaque appel : tient compte des RDV déjà transférés
+        à ce soignant plus tôt dans la même boucle (grâce aux flush).
+        """
         debut = datetime.combine(jour, datetime.min.time())
         return [
             r for r in self.db.scalars(
@@ -78,6 +97,7 @@ class TransfertRdv:
         ]
 
     def _charge(self, soignant: m.Soignant, jour: date) -> float:
+        """Temps total (en secondes) occupé par ce soignant ce jour-là."""
         return sum((r.fin - r.debut).total_seconds() for r in self._occupations(soignant, jour))
 
     def _libre(self, soignant: m.Soignant, seance: list[m.RDV]) -> bool:
@@ -97,6 +117,10 @@ class TransfertRdv:
         )
 
     def _noter(self, rdv: m.RDV, resultat: str, remplacant=None):
+        """Enregistre le sort d'un RDV dans le bilan (même format que schemas.RdvTransfereOut).
+
+        resultat : "meme_heure", "en_attente", "replanifie", "sans_remplacant" ou "annule".
+        """
         self.bilan[rdv.id] = {
             "rdv_id": rdv.id,
             "debut": rdv.debut,
@@ -108,6 +132,8 @@ class TransfertRdv:
         }
 
     def _remplacer(self, seance: list[m.RDV], remplacant: m.Soignant | None):
+        """Retire le soignant archivé des RDV de la séance et y ajoute le remplaçant
+        (s'il y en a un). Les autres soignants du RDV sont conservés."""
         for rdv in seance:
             restants = [s for s in rdv.soignants if s.id != self.soignant.id]
             if remplacant is not None and all(s.id != remplacant.id for s in restants):
@@ -118,6 +144,15 @@ class TransfertRdv:
     # ------------------------------------------------------------------
 
     def executer(self) -> list[dict]:
+        """Applique les 3 étapes décrites en tête du fichier à tous les RDV à venir.
+
+        Les séances sont traitées par ordre chronologique : la charge des
+        collègues augmente au fil des transferts, ce qui répartit le travail.
+        Rien n'est validé (pas de commit) : c'est à l'appelant de le faire.
+
+        Returns:
+            Le bilan, un dictionnaire par RDV, trié par horaire.
+        """
         a_venir = self.db.scalars(
             select(m.RDV)
             .options(selectinload(m.RDV.soignants), joinedload(m.RDV.type), joinedload(m.RDV.patient))

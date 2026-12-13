@@ -38,6 +38,7 @@ CHAMPS_PATIENT = ("date_arrivee", "date_depart_prevue", "chambre_id", "apte", "d
 
 
 def _utilisateur_ou_404(db: Session, utilisateur_id: int) -> m.Utilisateur:
+    """Le profil actif demandé ; 404 s'il n'existe pas ou s'il est archivé."""
     utilisateur = db.get(m.Utilisateur, utilisateur_id)
     if utilisateur is None or not utilisateur.actif:
         raise HTTPException(status_code=404, detail=f"Utilisateur {utilisateur_id} introuvable.")
@@ -45,6 +46,8 @@ def _utilisateur_ou_404(db: Session, utilisateur_id: int) -> m.Utilisateur:
 
 
 def _verifier_login_libre(db: Session, login: str, sauf_id: Optional[int] = None):
+    """409 si l'identifiant est déjà pris (casse ignorée). `sauf_id` : le profil
+    en cours de modification, qui peut garder son propre identifiant."""
     # Un login reste réservé même après archivage (l'historique y fait référence)
     requete = select(m.Utilisateur.id).where(func.lower(m.Utilisateur.login) == login.lower())
     if sauf_id is not None:
@@ -61,7 +64,11 @@ def _prenom(prenom: str) -> str:
 def _verifier_profil_unique(
     db: Session, nom: str, prenom: str, date_naissance: Optional[date], sauf_id: Optional[int] = None
 ):
-    """Pas deux profils actifs avec mêmes nom, prénom et date de naissance."""
+    """Pas deux profils actifs avec mêmes nom, prénom et date de naissance.
+
+    Casse et espaces ignorés. Sans date de naissance, aucune vérification
+    (on ne peut pas distinguer deux homonymes). 409 PROFIL_EXISTANT sinon.
+    """
     if date_naissance is None:
         return
     requete = select(m.Utilisateur).where(
@@ -87,6 +94,7 @@ def _verifier_profil_unique(
 
 
 def _verifier_chambre(db: Session, chambre_id: Optional[int]):
+    """404 si la chambre n'existe pas. Aucune chambre (None) est accepté."""
     if chambre_id is not None and db.get(m.Chambre, chambre_id) is None:
         raise HTTPException(status_code=404, detail=f"Chambre {chambre_id} introuvable.")
 
@@ -109,12 +117,17 @@ def lister_utilisateurs(
 
 @router.get("/{utilisateur_id}", response_model=schemas.UtilisateurOut)
 def lire_utilisateur(utilisateur_id: int, db: Session = Depends(get_db)):
+    """Un compte actif (404 s'il est archivé). Le mot de passe n'est jamais renvoyé."""
     return _utilisateur_ou_404(db, utilisateur_id)
 
 
 @router.post("", response_model=schemas.UtilisateurOut, status_code=201)
 def creer_utilisateur(donnees: schemas.CompteCreation, db: Session = Depends(get_db)):
-    """Crée un compte. Selon le rôle, certains champs sont obligatoires (voir le schéma)."""
+    """Crée un compte. Selon le rôle, certains champs sont obligatoires (voir le schéma).
+
+    Refusé (409) si l'identifiant est déjà pris ou si un profil actif a les
+    mêmes nom, prénom et date de naissance.
+    """
     _verifier_profil_unique(db, donnees.nom, donnees.prenom, donnees.date_naissance)
     _verifier_login_libre(db, donnees.login)
     commun = dict(
@@ -158,6 +171,7 @@ def modifier_utilisateur(
 
     if isinstance(compte, m.Patient) and changements.get("profession"):
         raise HTTPException(status_code=422, detail="Un patient n'a pas de profession.")
+    # Patient : une profession vide envoyée par le formulaire est simplement ignorée
     changements.pop("profession", None) if isinstance(compte, m.Patient) else None
     if isinstance(compte, m.Soignant) and any(changements.get(c) is not None for c in CHAMPS_PATIENT):
         raise HTTPException(
@@ -203,6 +217,11 @@ def supprimer_utilisateur(
     """
     Supprime (archive) un profil et renvoie le bilan.
     On peut supprimer son propre profil, sauf s'il ne reste aucun autre soignant actif.
+
+    - Patient : RDV à venir annulés ; le bilan donne leur nombre (rdv_annules).
+    - Soignant : RDV à venir transférés (app/services/transfert.py) ; le bilan
+      donne le devenir de chaque RDV (rdv).
+    Tout ou rien : en cas d'erreur, aucune modification n'est enregistrée.
     """
     compte = _utilisateur_ou_404(db, utilisateur_id)
     maintenant = datetime.now()
