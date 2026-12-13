@@ -6,5 +6,6 @@ export * as planApi from "./plan";
 export * as planificationApi from "./planification";
 export * as comptesApi from "./comptes";
 export * as notificationsApi from "./notifications";
+export * as planningSoignantsApi from "./planningSoignants";
 export { estErreurApi, quandNonAutorise } from "./client";
 export { USE_MOCK, POLLING_MS } from "./config";

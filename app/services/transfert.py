@@ -31,6 +31,7 @@ from app.services.planification import (
     PlanificateurJournee,
     _cle,
     horaires_soignant,
+    lire_planning_du_jour,
 )
 
 STATUTS_A_VENIR = (m.STATUT_PLANIFIE, m.STATUT_EN_ATTENTE)
@@ -103,7 +104,8 @@ class TransfertRdv:
     def _libre(self, soignant: m.Soignant, seance: list[m.RDV]) -> bool:
         """Libre sur tout le créneau de la séance, et dans ses horaires s'ils sont connus."""
         rdv = seance[0]
-        horaires = horaires_soignant(soignant)
+        # Planning importé du jour (horaires ou repos), sinon horaires habituels
+        horaires = horaires_soignant(soignant, lire_planning_du_jour(self.db, rdv.debut.date(), [soignant.id]))
         if horaires is not None:
             debut_min = rdv.debut.hour * 60 + rdv.debut.minute
             fin_min = rdv.fin.hour * 60 + rdv.fin.minute if rdv.fin.date() == rdv.debut.date() else 24 * 60

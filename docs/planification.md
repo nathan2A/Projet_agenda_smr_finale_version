@@ -63,6 +63,47 @@ depuis 3 s (`arret_sans_amelioration_secondes`, statut « faisable ») ; la limi
 reste un maximum. Sur 15 patients, 5 aides-soignantes et 5 kinés : 3 s au lieu de 20 s, même
 planning.
 
+## 1 ter. Planning des soignants jour par jour (import Excel)
+
+Par défaut, un soignant travaille tous les jours selon son équipe (matin, après-midi, journée) ou,
+pour un kiné, de 9h à 18h. Pour tenir compte des roulements, des week-ends alternés et des congés,
+on importe un **planning jour par jour** depuis un fichier Excel (table `horaires_soignants`, une
+ligne par soignant et par date).
+
+**Depuis l'interface** (vrai backend seulement) : Annuaire > bloc « Planning des soignants ».
+« Télécharger le modèle Excel » donne un fichier pré-rempli (soignants actifs × 14 jours à partir
+d'aujourd'hui, avec le planning déjà importé ou les horaires habituels). On le complète, puis
+« Importer le planning (.xlsx) ».
+
+**En ligne de commande** :
+
+```bash
+python importer_planning.py --modele planning.xlsx 2026-12-14 28   # modèle de 28 jours
+python importer_planning.py planning.xlsx                          # import
+```
+
+**Format** (onglet « Aide » du modèle) : ligne 1 = en-têtes, colonne `login` (ou « NOM Prénom »),
+une colonne par date. Chaque case contient :
+
+| Case | Signification |
+|---|---|
+| `6:30-14:30`, `06h30-14h30`, `9h-18h` | travaille sur cette plage |
+| `M`, `AM` (ou `S`), `J` | équipe matin (6h30-14h30), après-midi (14h-21h30), journée (8h30-16h30) |
+| vide, `R`, `repos`, `RH`, `CA`, `congé`, `absent`, `maladie`, `formation` | ne travaille pas |
+
+L'import est **tout ou rien** : à la moindre erreur (soignant inconnu, case illisible, fin avant
+le début), rien n'est enregistré et la liste des cases fautives s'affiche (ex. « Case E3 »). Un
+jour déjà importé est remplacé ; une date absente du fichier garde les horaires habituels. Les
+gardes de nuit (fin après minuit) ne sont pas prises en charge.
+
+**Utilisation** : le solveur, le conflit `HORS_HORAIRES` et le transfert des RDV d'un soignant
+supprimé lisent le planning du jour.
+- Soignant **en repos** : jamais choisi par la planification automatique ; un RDV en attente qui
+  lui est attribué n'est pas planifié (raison « en repos le JJ/MM/AAAA d'après le planning
+  importé ») ; un RDV fixe ce jour-là est signalé (`FIXE_HORS_HORAIRES`) ; à la saisie, conflit
+  « … est en repos ce jour-là d'après le planning ».
+- Soignant avec une plage : ses RDV et soins doivent tenir dans cette plage ce jour-là.
+
 ## 2. Ce qui est enregistré, ce qui reste calculé
 
 | Élément | Enregistré en base ? |
@@ -100,7 +141,8 @@ chevauchements, délais, capacités, plages obligatoires, granularité.
 
 ### Conservées de la première version
 
-- **Horaires** : matin 6h30-14h30, après-midi 14h-21h30, jour 8h30-16h30, kiné 9h-18h. Un RDV
+- **Horaires** : planning importé du jour s'il existe (voir 1 ter), sinon matin 6h30-14h30,
+  après-midi 14h-21h30, jour 8h30-16h30, kiné 9h-18h. Un RDV
   respecte les horaires de **tous** ses soignants. Soignant sans horaire connu : statut
   `donnees_incompletes` avec son nom (rien n'est deviné).
 - **Patients et soignants** : `AddNoOverlap`, y compris pour les RDV à plusieurs soignants.

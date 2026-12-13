@@ -18,6 +18,8 @@ export interface Requete {
   query?: Record<string, string | number | boolean | undefined | null>;
   json?: unknown;
   formulaire?: Record<string, string>; // envoyé en application/x-www-form-urlencoded
+  fichier?: { champ: string; contenu: File }; // envoyé en multipart/form-data
+  binaire?: boolean; // réponse attendue : un fichier (Blob), pas du JSON
   jeton?: string | null;
 }
 
@@ -64,7 +66,12 @@ function construireUrl(chemin: string, query?: Requete["query"]): string {
 const transportHttp: Transport = async (r) => {
   const headers: Record<string, string> = { Accept: "application/json" };
   let body: BodyInit | undefined;
-  if (r.formulaire) {
+  if (r.fichier) {
+    // Pas de Content-Type : le navigateur ajoute lui-même la délimitation multipart
+    const donnees = new FormData();
+    donnees.append(r.fichier.champ, r.fichier.contenu);
+    body = donnees;
+  } else if (r.formulaire) {
     headers["Content-Type"] = "application/x-www-form-urlencoded";
     body = new URLSearchParams(r.formulaire).toString();
   } else if (r.json !== undefined) {
@@ -74,6 +81,7 @@ const transportHttp: Transport = async (r) => {
   if (r.jeton) headers.Authorization = `Bearer ${r.jeton}`;
 
   const res = await fetch(construireUrl(r.chemin, r.query), { method: r.methode, headers, body });
+  if (r.binaire && res.ok) return { status: res.status, data: await res.blob() };
   const texte = await res.text();
   let data: unknown = null;
   try {

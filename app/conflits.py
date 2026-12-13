@@ -15,9 +15,10 @@ Règles vérifiées :
     - PLAGE_REPAS           : un RDV d'un patient empiète sur 11h-14h ou 18h-20h ;
     - SOIGNANT_DOUBLE_TACHE : un soignant a déjà un autre RDV qui chevauche celui-ci
                               (les séances de groupe identiques ne comptent pas) ;
-    - HORS_HORAIRES         : le RDV sort des horaires habituels d'un soignant
-                              (kiné 9h-18h, sinon selon soignant.equipe, sinon
-                              selon la profession).
+    - HORS_HORAIRES         : le RDV sort des horaires d'un soignant ce jour-là :
+                              planning importé (Excel) s'il couvre ce jour (repos
+                              compris), sinon horaires habituels (kiné 9h-18h,
+                              sinon selon soignant.equipe, sinon la profession).
 """
 
 import unicodedata
@@ -27,7 +28,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app import models as m
-from app.services.planification import HORAIRES_EQUIPE, HORAIRES_KINE, est_kine
+from app.services.planification import HORAIRES_EQUIPE, HORAIRES_KINE, est_kine, lire_planning_du_jour
 
 # --------------------------------------------------------------------------
 # Paramètres (à adapter avec l'équipe soignante)
@@ -140,9 +141,24 @@ def detecter(db: Session, rdv: m.RDV) -> list[dict]:
             })
 
     # ---------------------------- Soignants ----------------------------
+    planning = lire_planning_du_jour(db, rdv.debut.date(), [s.id for s in rdv.soignants])
     for soignant in sorted(rdv.soignants, key=lambda s: (s.nom, s.prenom)):
         nom = nom_affiche(soignant)
-        horaires = horaires_de(soignant)
+        if soignant.id in planning and planning[soignant.id] is None:
+            conflits.append({
+                "id": f"soignant-{soignant.id}-horaires-{rdv.id}",
+                "type": "HORS_HORAIRES",
+                "gravite": "avertissement",
+                "message": f"{nom} est en repos ce jour-là d'après le planning.",
+                "rdv_ids": [rdv.id],
+                "soignant_id": soignant.id,
+            })
+            horaires = None
+        elif soignant.id in planning:
+            debut, fin = planning[soignant.id]
+            horaires = _heure(debut), _heure(fin)
+        else:
+            horaires = horaires_de(soignant)
         if horaires is not None:
             debut, fin = horaires
             hors = (
@@ -155,7 +171,7 @@ def detecter(db: Session, rdv: m.RDV) -> list[dict]:
                     "id": f"soignant-{soignant.id}-horaires-{rdv.id}",
                     "type": "HORS_HORAIRES",
                     "gravite": "avertissement",
-                    "message": f"Ce rendez-vous n'est pas compris dans les horaires habituels de ce soignant : {nom}.",
+                    "message": f"Ce rendez-vous n'est pas compris dans les horaires de ce soignant ce jour-là : {nom}.",
                     "rdv_ids": [rdv.id],
                     "soignant_id": soignant.id,
                 })

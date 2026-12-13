@@ -45,6 +45,7 @@ from sqlalchemy import insert, select, update
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.models import (
+    HoraireSoignant,
     Lieu,
     Patient,
     RDV,
@@ -190,13 +191,45 @@ def date_heure(jour: date, minute: int) -> datetime:
     return datetime.combine(jour, time()) + timedelta(minutes=minute)
 
 
-def horaires_soignant(soignant: Soignant) -> Optional[tuple[int, int]]:
-    """Horaires (début, fin) en minutes, ou None si aucun horaire n'est connu."""
+# Soignant en repos ce jour-là (planning importé) : aucune minute de service.
+REPOS: tuple[int, int] = (0, 0)
+
+
+def horaires_soignant(soignant: Soignant, planning: Optional[dict] = None) -> Optional[tuple[int, int]]:
+    """
+    Horaires (début, fin) en minutes, ou None si aucun horaire n'est connu.
+
+    planning : planning importé pour la journée (lire_planning_du_jour). S'il
+    contient ce soignant, il a priorité : ses horaires du jour, ou REPOS.
+    Sinon : kiné 9h-18h, ou selon son équipe.
+    """
+    if planning is not None and soignant.id in planning:
+        return planning[soignant.id] or REPOS
     if est_kine(soignant):
         return HORAIRES_KINE
     if soignant.equipe in HORAIRES_EQUIPE:
         return HORAIRES_EQUIPE[soignant.equipe]
     return None
+
+
+def en_repos(soignant: Soignant, planning: Optional[dict]) -> bool:
+    """Vrai si le planning importé met ce soignant en repos ce jour-là."""
+    return planning is not None and soignant.id in planning and planning[soignant.id] is None
+
+
+def lire_planning_du_jour(db: Session, jour: date, soignant_ids=None) -> dict[int, Optional[tuple[int, int]]]:
+    """
+    Planning importé pour une date : {soignant_id: (début, fin) en minutes, ou
+    None si repos}. Les soignants absents du dictionnaire n'ont rien d'importé
+    ce jour-là (horaires habituels).
+    """
+    requete = select(HoraireSoignant).where(HoraireSoignant.jour == jour)
+    if soignant_ids is not None:
+        requete = requete.where(HoraireSoignant.soignant_id.in_(list(soignant_ids)))
+    return {
+        h.soignant_id: None if h.repos else (h.debut.hour * 60 + h.debut.minute, h.fin.hour * 60 + h.fin.minute)
+        for h in db.scalars(requete)
+    }
 
 
 def _cle(texte: str) -> str:
@@ -563,6 +596,8 @@ class PlanificateurJournee:
         )
         self.patients_par_id = {p.id: p for p in self.patients}
         self.soignants_par_id = {s.id: s for s in db.query(Soignant).all()}
+        # Planning importé (Excel) pour ce jour : horaires du jour ou repos
+        self.planning = lire_planning_du_jour(db, jour)
         self.lieux_par_id = {l.id: l for l in db.query(Lieu).all()}
         self.types_par_id = {t.id: t for t in db.query(TypeRDV).all()}
 
@@ -621,9 +656,12 @@ class PlanificateurJournee:
                 raison = f"Le patient {r.patient_id} n'est pas présent le {self.jour:%d/%m/%Y}."
             elif _tranches_haut((r.fin - r.debut).total_seconds() / 60) > HORIZON:
                 raison = "Durée supérieure à 24 heures."
-            elif self.config.ignorer_rdv_sans_horaire and any(horaires_soignant(s) is None for s in r.soignants):
+            elif any(en_repos(s, self.planning) for s in r.soignants):
+                noms = ", ".join(f"{s.prenom} {s.nom}" for s in r.soignants if en_repos(s, self.planning))
+                raison = f"{noms} : en repos le {self.jour:%d/%m/%Y} d'après le planning importé."
+            elif self.config.ignorer_rdv_sans_horaire and any(horaires_soignant(s, self.planning) is None for s in r.soignants):
                 noms = ", ".join(
-                    f"{s.prenom} {s.nom} ({s.profession})" for s in r.soignants if horaires_soignant(s) is None
+                    f"{s.prenom} {s.nom} ({s.profession})" for s in r.soignants if horaires_soignant(s, self.planning) is None
                 )
                 raison = f"Horaire inconnu pour {noms} : renseigner son équipe (matin, apres_midi, jour)."
             candidats = self._candidats(r)
@@ -656,7 +694,8 @@ class PlanificateurJournee:
             return None
         return sorted(
             (s for s in self.soignants_par_id.values()
-             if s.actif and metier(s) and horaires_soignant(s) is not None),
+             if s.actif and metier(s) and horaires_soignant(s, self.planning) is not None
+             and not en_repos(s, self.planning)),
             key=lambda s: s.id,
         )
 
@@ -766,7 +805,7 @@ class PlanificateurJournee:
         manquants = {}
         for rdv in self.a_planifier:
             for s in rdv.soignants:
-                if horaires_soignant(s) is None:
+                if horaires_soignant(s, self.planning) is None:
                     manquants.setdefault(s.id, (s, []))[1].append(rdv.id)
         if not manquants:
             return None
@@ -831,12 +870,12 @@ class PlanificateurJournee:
                 self.model.Add(t.debut >= pas_avant)
             # A. Le créneau respecte les horaires de CHAQUE soignant du RDV.
             for s in t.rdv.soignants:
-                debut_service, fin_service = horaires_soignant(s)
+                debut_service, fin_service = horaires_soignant(s, self.planning)
                 self.model.Add(t.debut >= _tranches_haut(debut_service))
                 self.model.Add(t.fin <= _tranches_bas(fin_service))
             # A bis. Soignant à choisir : horaires de celui qui est choisi.
             for soignant_id, (choisi, _) in t.choix.items():
-                debut_service, fin_service = horaires_soignant(self.soignants_par_id[soignant_id])
+                debut_service, fin_service = horaires_soignant(self.soignants_par_id[soignant_id], self.planning)
                 self.model.Add(t.debut >= _tranches_haut(debut_service)).OnlyEnforceIf(choisi)
                 self.model.Add(t.fin <= _tranches_bas(fin_service)).OnlyEnforceIf(choisi)
 
@@ -974,7 +1013,7 @@ class PlanificateurJournee:
     def _minutes_libres(self, soignant_id: int) -> tuple[int, int, int]:
         """(début de service, fin de service) en tranches, et minutes libres dans ce service
         (horaires moins RDV fixes et indisponibilités)."""
-        debut_service, fin_service = horaires_soignant(self.soignants_par_id[soignant_id])
+        debut_service, fin_service = horaires_soignant(self.soignants_par_id[soignant_id], self.planning)
         d_s, f_s = _tranches_haut(debut_service), _tranches_bas(fin_service)
         occupe = sum(
             max(0, min(f, f_s) - max(d, d_s))
@@ -1207,7 +1246,7 @@ class PlanificateurJournee:
         sans_horaire = {}
         for soignant_id, occupations in self.occupations_soignant.items():
             s = self.soignants_par_id[soignant_id]
-            horaires = horaires_soignant(s)
+            horaires = horaires_soignant(s, self.planning)
             nom = f"{s.prenom} {s.nom}"
             if horaires is None:
                 sans_horaire[soignant_id] = nom
@@ -1215,10 +1254,13 @@ class PlanificateurJournee:
                 debut_service, fin_service = _tranches_bas(horaires[0]), _tranches_haut(horaires[1])
                 for o in occupations:
                     if o.debut < debut_service or o.fin > fin_service:
+                        horaires_texte = (
+                            "en repos ce jour-là d'après le planning" if en_repos(s, self.planning)
+                            else f"hors de ses horaires ({_hhmm(debut_service)}-{_hhmm(fin_service)})"
+                        )
                         self.incoherences.append(Incoherence(
                             "FIXE_HORS_HORAIRES",
-                            f"{nom} : RDV {o.libelle} {_hhmm(o.debut)}-{_hhmm(o.fin)} hors de ses horaires "
-                            f"({_hhmm(debut_service)}-{_hhmm(fin_service)}).",
+                            f"{nom} : RDV {o.libelle} {_hhmm(o.debut)}-{_hhmm(o.fin)} {horaires_texte}.",
                             "avertissement", o.rdv_ids,
                         ))
             for a, b in _chevauchements(occupations + self.indispos_soignant.get(soignant_id, [])):
@@ -1422,7 +1464,7 @@ class PlanificateurJournee:
             if t.choix and sum(valeurs[c.Name()] for c, _ in t.choix.values()) != 1:
                 erreurs.append(f"RDV {rid} : il faut exactement un soignant choisi.")
             for s in soignants_de[rid]:
-                h = horaires_soignant(s)
+                h = horaires_soignant(s, self.planning)
                 if debut[rid] < _tranches_haut(h[0]) or fin[rid] > _tranches_bas(h[1]):
                     erreurs.append(f"RDV {rid} hors des horaires du soignant {s.id}.")
 

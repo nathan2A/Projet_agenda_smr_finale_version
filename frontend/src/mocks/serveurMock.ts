@@ -167,7 +167,7 @@ function calculerConflits(r: RdvMock): ConflitJSON[] {
       if (heureDe(r.debut) < debut || heureDe(r.fin) > fin || r.fin.slice(0, 10) !== r.debut.slice(0, 10)) {
         conflits.push({
           id: `soignant-${s.id}-horaires-${r.id}`, type: "HORS_HORAIRES", gravite: "avertissement",
-          message: `Ce rendez-vous n'est pas compris dans les horaires habituels de ce soignant : ${nom}.`,
+          message: `Ce rendez-vous n'est pas compris dans les horaires de ce soignant ce jour-là : ${nom}.`,
           rdv_ids: [r.id], soignant_id: s.id,
         });
       }
@@ -533,6 +533,10 @@ function router(r: Requete): Reponse {
       chambres: chambres.map((c) => ({ ...c, patients: presents.filter((u) => u.chambre_id === c.id).map(resume) })),
       hors_chambre: [],
     });
+  }
+
+  if (chemin.startsWith("/planning-soignants")) {
+    return erreur(501, "Le planning des soignants (import Excel) n'est disponible qu'avec le vrai backend (VITE_USE_MOCK=false).");
   }
 
   if (methode === "POST" && chemin === "/planification/synchroniser") {

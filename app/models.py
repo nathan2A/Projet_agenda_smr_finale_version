@@ -59,6 +59,8 @@ from sqlalchemy import (
     String,
     Table,
     Text,
+    Time,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import relationship
 
@@ -177,6 +179,7 @@ class Soignant(Utilisateur):
     # utilisés par le solveur et par le conflit HORS_HORAIRES
     # (HORAIRES_EQUIPE dans app/services/planification.py). Les kinés ont
     # toujours 9h-18h ; si l'équipe est vide, voir app/conflits.py.
+    # Un jour présent dans le planning importé (HoraireSoignant) a priorité.
     equipe = Column(String(20), nullable=True)
 
     __mapper_args__ = {"polymorphic_identity": ROLE_SOIGNANT}
@@ -454,6 +457,45 @@ class RDV(Base):
     )
     type = relationship("TypeRDV", back_populates="rdvs")
     lieu = relationship("Lieu", back_populates="rdvs")
+
+
+# --------------------------------------------------------------------------
+# Planning des soignants (jour par jour)
+# --------------------------------------------------------------------------
+
+class HoraireSoignant(Base):
+    """
+    Horaires de travail d'un soignant pour UNE date, importés depuis un fichier
+    Excel (app/services/planning_soignants.py).
+
+    - debut / fin renseignés : le soignant travaille ce jour-là sur cette plage ;
+    - debut / fin vides : le soignant est en repos (ou absent) ce jour-là.
+
+    Une date absente du planning garde les horaires habituels (kiné 9h-18h,
+    sinon selon l'équipe). Le solveur, les conflits HORS_HORAIRES et le
+    transfert des RDV d'un soignant supprimé lisent cette table.
+    """
+
+    __tablename__ = "horaires_soignants"
+    __table_args__ = (
+        UniqueConstraint("soignant_id", "jour", name="uq_horaires_soignants_soignant_jour"),
+        CheckConstraint(
+            "(debut IS NULL AND fin IS NULL) OR (debut IS NOT NULL AND fin IS NOT NULL AND fin > debut)",
+            name="ck_horaires_soignants_plage",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True)
+    soignant_id = Column(Integer, ForeignKey("soignants.id", ondelete="CASCADE"), nullable=False)
+    jour = Column(Date, nullable=False, index=True)
+    debut = Column(Time, nullable=True)  # vide = repos
+    fin = Column(Time, nullable=True)
+
+    soignant = relationship("Soignant")
+
+    @property
+    def repos(self) -> bool:
+        return self.debut is None
 
 
 # --------------------------------------------------------------------------

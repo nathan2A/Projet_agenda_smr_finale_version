@@ -3,7 +3,8 @@
  * son agenda. Blocs orange « NOM Prénom : chambre » ; patients présents
  * aujourd'hui rangés par unité, puis les autres (séjour terminé ou à venir),
  * puis les soignants (avec leur profession).
- * « Ajouter profil » ouvre la création de profil. Après une suppression de
+ * « Ajouter profil » ouvre la création de profil. Le bloc « Planning des
+ * soignants » importe leurs jours et horaires de travail (Excel). Après une suppression de
  * profil, l'Annuaire affiche le bilan (voir ActionsProfil).
  */
 import { useMemo, useState } from "react";
@@ -11,6 +12,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { format } from "date-fns";
 import { EnteteDate } from "@/components/layout/EnteteDate";
 import { BilanSuppression, type EtatSuppression } from "@/components/profils/BilanSuppression";
+import { PlanningSoignants } from "@/components/soignants/PlanningSoignants";
 import { BandeauHorsLigne, Chargement, ListeVide } from "@/components/ui/Etats";
 import { usePatients, useSoignants } from "@/hooks/useReferentiel";
 import type { Patient, Soignant } from "@/types";
@@ -148,6 +150,8 @@ export function PageAnnuaire() {
             </section>
           ))
         )}
+
+        {!patients.isPending && <PlanningSoignants />}
 
         {!patients.isPending && soignantsFiltres.length > 0 && (
           <section className="mt-[1.6rem]" aria-labelledby="annuaire-soignants">

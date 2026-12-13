@@ -794,6 +794,19 @@ class SynchronisationOut(Schema):
     jours: list[JourSynchroniseOut]
 
 
+class ImportPlanningOut(Schema):
+    """Résultat de POST /planning-soignants/import. ok faux : rien n'a été enregistré."""
+
+    ok: bool
+    erreurs: list[str] = []  # 50 premières erreurs (case et raison)
+    nb_erreurs: int = 0
+    nb_soignants: int = 0
+    nb_jours_travailles: int = 0
+    nb_jours_repos: int = 0
+    du: Optional[date] = None
+    au: Optional[date] = None
+
+
 # Références en avant (ChambreOut et ConflitOut sont définis après leur première utilisation)
 MoiOut.model_rebuild()
 RDVOut.model_rebuild()

@@ -6,7 +6,7 @@ Utilisation (depuis la racine du projet, environnement virtuel activé, Docker d
     python seed.py
 
 ATTENTION : ce script VIDE d'abord les tables de données (RDV, patients, soignants,
-utilisateurs, chambres, lieux, types de RDV) puis les remplit. À n'utiliser que sur
+utilisateurs, planning des soignants, chambres, lieux, types de RDV) puis les remplit. À n'utiliser que sur
 une base de développement. Il ne modifie pas la structure (c'est le rôle d'Alembic).
 
 Pour ne pas avoir à confirmer : python seed.py --oui
@@ -95,6 +95,7 @@ def main():
             m.Notification.__table__,
             m.rdv_soignants,
             m.RDV.__table__,
+            m.HoraireSoignant.__table__,
             m.Patient.__table__,
             m.Soignant.__table__,
             m.Utilisateur.__table__,
