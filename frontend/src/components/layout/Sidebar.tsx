@@ -1,7 +1,7 @@
 /**
  * Menu latéral noir (maquettes 01-04) : replié, il n'affiche que les icônes ;
  * le bouton « burger » le déplie avec les libellés.
- * Les entrées pas encore développées (Activité, Menu, Signaler un bug) mènent
+ * Les entrées pas encore développées (Activité, Signaler un bug) mènent
  * à l'écran « En cours de développement ».
  */
 import type { ReactNode } from "react";

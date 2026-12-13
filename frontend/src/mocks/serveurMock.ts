@@ -672,9 +672,39 @@ async function connexion(r: Requete): Promise<Reponse> {
   return ok({ access_token: `${JETON_PREFIXE}${u.id}`, token_type: "bearer" });
 }
 
+/* ------------------------- Menu de la cantine (PDF) ------------------------- */
+// Gardé en mémoire : il disparaît au rechargement de la page, comme le reste du mode démo.
+// Tous les soignants de démonstration sont administrateurs : ils peuvent tous déposer le menu.
+let menuMock: { infos: { nom_fichier: string; taille: number; ajoute_le: string; ajoute_par: string }; pdf: Blob } | null = null;
+
+async function traiterMenu(r: Requete): Promise<Reponse> {
+  const moi = utilisateurDuJeton(r.jeton);
+  if (!moi) return erreur(401, "Non connecté, ou session expirée. Connectez-vous à nouveau.");
+  if (r.methode === "GET" && r.chemin === "/menu") return ok(menuMock?.infos ?? null);
+  if (r.methode === "GET" && r.chemin === "/menu/fichier") {
+    return menuMock ? ok(menuMock.pdf) : erreur(404, "Aucun menu n'a été déposé.");
+  }
+  if (moi.role !== "administrateur") return erreur(403, "Accès réservé à l'administrateur.");
+  if (r.methode === "DELETE" && r.chemin === "/menu") {
+    menuMock = null;
+    return ok(null, 204);
+  }
+  if (r.methode === "PUT" && r.chemin === "/menu" && r.fichier) {
+    const pdf = r.fichier.contenu;
+    if (pdf.size > 10 * 1024 * 1024) return erreur(413, "Fichier trop volumineux (10 Mo maximum).");
+    const debut = new TextDecoder().decode(await pdf.slice(0, 5).arrayBuffer());
+    if (debut !== "%PDF-") return erreur(422, "Le fichier doit être un PDF.");
+    const infos = { nom_fichier: pdf.name, taille: pdf.size, ajoute_le: versIsoLocal(new Date()), ajoute_par: nomAffiche(moi) };
+    menuMock = { infos, pdf };
+    return ok(infos);
+  }
+  return erreur(404, "Route inconnue.");
+}
+
 /** Les routes du routeur, puis l'enregistrement de l'empreinte si un mot de passe a été choisi. */
 async function traiter(r: Requete): Promise<Reponse> {
   if (r.methode === "POST" && r.chemin === "/auth/connexion") return connexion(r);
+  if (r.chemin === "/menu" || r.chemin === "/menu/fichier") return traiterMenu(r);
   const motDePasse = (r.json as CompteJSON | undefined)?.mot_de_passe;
   const compte = r.chemin.match(/^\/utilisateurs(?:\/(\d+))?$/);
   const reponse = router(r);
@@ -687,6 +717,8 @@ async function traiter(r: Requete): Promise<Reponse> {
 
 export const transportMock: Transport = async (r) => {
   await new Promise((res) => setTimeout(res, DELAI_MS));
+  // Un fichier (Blob) ne passe pas par JSON : renvoyé tel quel
+  if (r.binaire) return traiter(r);
   // Copie profonde : l'appelant ne peut pas modifier l'état interne par accident
   return JSON.parse(JSON.stringify(await traiter(r))) as Reponse;
 };

@@ -56,6 +56,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Integer,
+    LargeBinary,
     String,
     Table,
     Text,
@@ -496,6 +497,30 @@ class HoraireSoignant(Base):
     @property
     def repos(self) -> bool:
         return self.debut is None
+
+
+# --------------------------------------------------------------------------
+# Menu de la cantine
+# --------------------------------------------------------------------------
+
+class MenuCantine(Base):
+    """
+    Menu de la cantine (fichier PDF) déposé par l'administrateur et visible par
+    tous les utilisateurs connectés (onglet « Menu »). Un seul menu est gardé :
+    en déposer un nouveau remplace l'ancien (app/routers/menu.py).
+    Le fichier est stocké dans la base pour ne rien avoir à sauvegarder à part.
+    """
+
+    __tablename__ = "menus_cantine"
+
+    id = Column(Integer, primary_key=True)
+    nom_fichier = Column(String(255), nullable=False)
+    contenu = Column(LargeBinary, nullable=False)  # octets du PDF
+    taille = Column(Integer, nullable=False)  # en octets
+    ajoute_le = Column(DateTime, nullable=False)
+    ajoute_par_id = Column(Integer, ForeignKey("utilisateurs.id", ondelete="SET NULL"), nullable=True)
+
+    ajoute_par = relationship("Utilisateur")
 
 
 # --------------------------------------------------------------------------

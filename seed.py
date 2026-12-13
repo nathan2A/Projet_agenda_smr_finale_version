@@ -96,6 +96,7 @@ def main():
             m.rdv_soignants,
             m.RDV.__table__,
             m.HoraireSoignant.__table__,
+            m.MenuCantine.__table__,
             m.Patient.__table__,
             m.Soignant.__table__,
             m.Utilisateur.__table__,

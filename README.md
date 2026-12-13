@@ -7,6 +7,11 @@ de Carhaix (CHU de Brest). Projet « Commande Entreprise », IMT Atlantique, 202
 - **Soignants** : gèrent tous les agendas, les unités (U0, U1, Hôpital de Jour), l'annuaire et les
   profils, déclarent un patient Apte / Inapte, et font placer automatiquement les RDV « à planifier »
   par un solveur OR-Tools (bouton « Synchroniser »).
+  Leur planning jour par jour (horaires, repos) s'importe depuis Excel dans l'Annuaire
+  (voir `docs/planification.md`, section 1 ter).
+- **Administrateur** (compte de rôle « administrateur ») : dépose le menu de la cantine (PDF) dans
+  l'onglet « Menu », où tout le monde, patients compris, peut le consulter. Un nouveau dépôt
+  remplace l'ancien ; le fichier est stocké dans la base (table `menus_cantine`, 10 Mo maximum).
 
 | Partie | Technologies | Où |
 | --- | --- | --- |

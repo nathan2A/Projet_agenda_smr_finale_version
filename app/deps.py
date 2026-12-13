@@ -5,9 +5,9 @@ deps.py : outils partagés par les routes.
 - utilisateur_courant(): retrouve QUI fait la demande grâce à son jeton de connexion.
 - soignant_connecte()  : comme le précédent, mais refuse les patients (accès réservé
                          aux soignants et à l'administrateur, qui est un soignant).
-- administrateur_connecte() : réservé à l'administrateur. Plus utilisé depuis le
-                         12/11/2026 (la gestion des comptes est ouverte à tous les
-                         soignants), gardé pour un éventuel retour des droits admin.
+- administrateur_connecte() : réservé à l'administrateur. Utilisé pour déposer ou
+                         retirer le menu de la cantine (routers/menu.py) ; la gestion
+                         des comptes est ouverte à tous les soignants depuis le 12/11/2026.
 
 Codes d'erreur : 401 = pas connecté, jeton expiré ou compte archivé ;
                  403 = connecté, mais pas le bon rôle.

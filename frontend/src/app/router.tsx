@@ -17,6 +17,7 @@ import { PageUnite } from "@/pages/PageUnite";
 import { PageConnexion } from "@/pages/PageConnexion";
 import { PageErreur } from "@/pages/PageErreur";
 import { PageEnDeveloppement } from "@/pages/PageEnDeveloppement";
+import { PageMenu } from "@/pages/PageMenu";
 
 /** Écrans réservés aux personnes connectées. */
 function Protege() {
@@ -103,7 +104,8 @@ export const router = createBrowserRouter(
           },
           // Onglets pas encore développés
           { path: "/activite", element: <PageEnDeveloppement key="activite" titre="Activité" /> },
-          { path: "/menu", element: <PageEnDeveloppement key="menu" titre="Menu" /> },
+          // Menu de la cantine (PDF) : visible par tous, déposé par l'administrateur
+          { path: "/menu", element: <PageMenu /> },
           {
             path: "/signaler-bug",
             element: <RoleRequis roles={["soignant"]}><PageEnDeveloppement key="bug" titre="Signaler un bug" /></RoleRequis>,

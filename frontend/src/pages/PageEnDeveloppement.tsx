@@ -1,5 +1,5 @@
 /**
- * Écran des onglets pas encore développés (« Activité », « Menu »,
+ * Écran des onglets pas encore développés (« Activité »,
  * « Signaler un bug ») : titre de l'onglet et message « En cours de développement ».
  */
 import { FaScrewdriverWrench } from "react-icons/fa6";

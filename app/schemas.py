@@ -807,6 +807,15 @@ class ImportPlanningOut(Schema):
     au: Optional[date] = None
 
 
+class MenuOut(Schema):
+    """Menu de la cantine en cours (GET /menu). Le PDF lui-même : GET /menu/fichier."""
+
+    nom_fichier: str
+    taille: int
+    ajoute_le: datetime
+    ajoute_par: Optional[str] = None  # « NOM Prénom » de l'administrateur
+
+
 # Références en avant (ChambreOut et ConflitOut sont définis après leur première utilisation)
 MoiOut.model_rebuild()
 RDVOut.model_rebuild()
