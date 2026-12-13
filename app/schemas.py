@@ -764,7 +764,8 @@ class RdvIgnoreOut(Schema):
 class JourSynchroniseOut(Schema):
     """
     statut : « rien_a_planifier », « optimal », « faisable » (enregistrés),
-    ou « impossible », « inconnu », « donnees_incompletes », « erreur », « conflit »
+    ou « impossible », « inconnu », « donnees_incompletes », « personnel_insuffisant »,
+    « erreur », « conflit »
     (rien n'est enregistré pour ce jour).
     """
     jour: date
@@ -773,6 +774,9 @@ class JourSynchroniseOut(Schema):
     nb_en_attente: int = 0
     nb_planifies: int = 0
     nb_crees: int = 0  # soins quotidiens créés automatiquement (mode automatique)
+    # Mode automatique : raison pour laquelle les soins quotidiens n'ont pas pu
+    # être créés ce jour-là (ex. personnel insuffisant). Vide si tout va bien.
+    soins_impossibles: str = ""
     incoherences: list[IncoherenceOut] = []
     ignores: list[RdvIgnoreOut] = []
 
@@ -784,6 +788,8 @@ class SynchronisationOut(Schema):
     au: date
     total_planifies: int
     total_crees: int = 0  # soins quotidiens créés automatiquement (mode automatique)
+    # Ex. mode automatique demandé mais pas autorisé par le serveur (synchronisation normale faite)
+    avertissement: str = ""
     total_restants: int  # RDV toujours en attente sur la période
     jours: list[JourSynchroniseOut]
 

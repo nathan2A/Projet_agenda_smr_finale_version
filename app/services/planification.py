@@ -214,6 +214,11 @@ def _tranches_haut(minutes: float) -> int:
     return math.ceil(minutes / GRANULARITE)
 
 
+def _duree(minutes: int) -> str:
+    """Ex. 660 -> « 11h00 », 45 -> « 45 min »."""
+    return f"{minutes // 60}h{minutes % 60:02d}" if minutes >= 60 else f"{minutes} min"
+
+
 def _hhmm(tranche: int) -> str:
     """Numéro de tranche -> « HHhMM », pour les messages."""
     minutes = tranche * GRANULARITE
@@ -402,6 +407,7 @@ class ResultatPlanification:
         "impossible"           impossibilité démontrée (INFEASIBLE) ou détectée avant le calcul
         "inconnu"              aucune solution dans le délai, SANS preuve d'impossibilité
         "donnees_incompletes"  données insuffisantes (ex. soignant sans horaire connu)
+        "personnel_insuffisant" pas assez d'aides-soignant(e)s ou de kinés pour les RDV à leur attribuer
         "erreur"               modèle invalide ou solution qui ne passe pas la vérification
         "solveur_indisponible" OR-Tools ne peut pas être chargé sur cet ordinateur
     """
@@ -944,17 +950,23 @@ class PlanificateurJournee:
         for t in self.taches.values():
             if t.choix:
                 demandes.setdefault(tuple(sorted(t.choix)), []).append(t)
+        personnel = []
         for candidats, taches in demandes.items():
             a_placer = sum(t.duree for t in taches) * GRANULARITE
             libres = sum(
                 max(0, self._minutes_libres(sid)[2] - self._minutes_a_placer(sid)) for sid in candidats
             )
             if a_placer > libres:
-                libelle = taches[0].rdv.type.libelle
-                saturations.append(
-                    f"{len(taches)} RDV « {libelle} » à répartir ({a_placer} min) pour {libres} min libres "
-                    f"chez les {len(candidats)} soignant(s) possible(s)"
+                metier = "aides-soignant(e)s" if est_toilette(taches[0].rdv) else "kinés"
+                manque = a_placer - libres
+                article = "d'" if metier.startswith("a") else "de "
+                personnel.append(
+                    f"pas assez {article}{metier} : {len(taches)} « {taches[0].rdv.type.libelle} » demandent "
+                    f"{_duree(a_placer)} de travail, les {len(candidats)} {metier} disponibles n'ont que "
+                    f"{_duree(libres)} de libre (il manque {_duree(manque)})"
                 )
+        if personnel:
+            return self._echec("personnel_insuffisant", "Personnel insuffisant : " + " ; ".join(personnel) + ".")
         if saturations:
             return self._echec("impossible", "Temps de service insuffisant. " + " ; ".join(saturations))
         return None

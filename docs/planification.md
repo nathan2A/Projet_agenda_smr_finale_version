@@ -30,9 +30,9 @@ pas de nouvelle dépendance (`ortools` est déjà dans `requirements.txt`).
 
 **Activation** (deux interrupteurs, puis relancer le backend et `npm run dev`) :
 - `VITE_PLANIFICATION_AUTO=true` dans `frontend/.env` : le bouton « Synchroniser » la demande ;
-- `PLANIFICATION_AUTO_AUTORISEE=true` dans le `.env` du backend : le serveur l'accepte. Sans cela,
-  la demande est refusée (403), même venant d'un soignant connecté : c'est le serveur qui décide,
-  pas le navigateur.
+- `PLANIFICATION_AUTO_AUTORISEE=true` dans le `.env` du backend : le serveur l'applique. Sans cela,
+  « Synchroniser » fait la synchronisation normale (comme avant l'option) et le bilan le signale :
+  c'est le serveur qui décide, pas le navigateur.
 
 En mode démo (`VITE_USE_MOCK=true`), seule la première variable compte ; le faux serveur simule le
 même fonctionnement avec un placement « au plus tôt ».
@@ -54,7 +54,8 @@ d'existant) ; `seed.py` l'appelle automatiquement.
    `VITE_DELAI_TOILETTE_KINE_MIN`).
 
 Si la journée est impossible avec ces soins en plus (ex. pas assez d'aides-soignantes), ils ne
-sont pas créés : la journée est planifiée comme sans l'option, et le bilan explique pourquoi.
+sont pas créés : la journée est planifiée comme sans l'option, et une fenêtre « Planification
+automatique impossible » indique, jour par jour, le personnel qui manque (en heures de travail).
 
 **Durée du calcul** : le solveur trouve souvent vite le bon planning mais peine à prouver qu'il
 est optimal. La synchronisation l'arrête donc dès que sa meilleure solution n'a pas progressé

@@ -170,6 +170,8 @@ export interface JourSynchronise {
   nbPlanifies: number;
   /** Soins quotidiens créés automatiquement (VITE_PLANIFICATION_AUTO). */
   nbCrees: number;
+  /** Mode automatique : pourquoi les soins quotidiens n'ont pas pu être créés (ex. personnel insuffisant). */
+  soinsImpossibles: string;
   ignores: { rdvId: number; raison: string }[];
 }
 
@@ -178,6 +180,8 @@ export interface ResultatSynchronisation {
   au: string;
   totalPlanifies: number;
   totalCrees: number;
+  /** Ex. mode automatique non autorisé par le serveur : synchronisation normale effectuée. */
+  avertissement: string;
   totalRestants: number;
   jours: JourSynchronise[];
 }

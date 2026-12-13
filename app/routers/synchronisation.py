@@ -18,8 +18,8 @@ de la période, puis enregistre les créneaux trouvés.
   message clair (le reste de l'application fonctionne normalement).
 
 Mode automatique (`automatique: true`, envoyé quand VITE_PLANIFICATION_AUTO=true
-dans frontend/.env, et accepté seulement si PLANIFICATION_AUTO_AUTORISEE=true dans
-le .env du backend, sinon 403) :
+dans frontend/.env, et appliqué seulement si PLANIFICATION_AUTO_AUTORISEE=true dans
+le .env du backend ; sinon synchronisation normale, avec un avertissement) :
 - crée pour chaque patient présent la toilette et la séance de kiné qui lui
   manquent ce jour-là (app/services/soins_quotidiens.py) ;
 - le solveur choisit l'aide-soignante et le kiné des toilettes et rééducations
@@ -52,7 +52,8 @@ router = APIRouter(prefix="/planification", tags=["Planification"])
 
 # Le mode automatique crée des RDV : c'est le serveur qui l'autorise (variable
 # PLANIFICATION_AUTO_AUTORISEE du .env du backend), pas le navigateur. Sans elle,
-# une demande `automatique: true` est refusée (403), même venant d'un soignant.
+# une demande `automatique: true` est traitée comme une synchronisation normale
+# (comme avant l'option), avec un avertissement dans la réponse.
 # app.database charge déjà le .env (load_dotenv) à l'import.
 PLANIFICATION_AUTO_AUTORISEE = os.getenv("PLANIFICATION_AUTO_AUTORISEE", "false").strip().lower() == "true"
 
@@ -91,12 +92,13 @@ def _synchroniser_jour(
     sortie = _calculer_et_enregistrer(db, jour, demande, automatique=True)
     if soins.rdvs and sortie.statut not in ("optimal", "faisable"):
         # Impossible avec les soins en plus : on les retire (rollback) et on
-        # planifie la journée sans eux.
+        # planifie la journée sans eux. La raison est renvoyée à part
+        # (soins_impossibles) pour que l'interface affiche un message d'erreur.
         raison = sortie.message
         db.rollback()
         sortie = _calculer_et_enregistrer(db, jour, demande, automatique=True)
-        soins.avertissements.append(
-            f"Les {len(soins.rdvs)} soins quotidiens (toilettes, kiné) n'ont pas pu être ajoutés ce jour-là : {raison}"
+        sortie.soins_impossibles = (
+            f"{len(soins.rdvs)} soins (toilettes, kiné) n'ont pas pu être créés. {raison}"
         )
     elif sortie.statut in ("optimal", "faisable"):
         sortie.nb_crees = len(soins.rdvs)
@@ -159,11 +161,12 @@ def synchroniser(
     """
     if not ORTOOLS_DISPONIBLE:
         raise HTTPException(status_code=503, detail=MESSAGE_SOLVEUR_INDISPONIBLE)
+    avertissement = ""
     if demande.automatique and not PLANIFICATION_AUTO_AUTORISEE:
-        raise HTTPException(
-            status_code=403,
-            detail="La planification automatique n'est pas autorisée sur ce serveur "
-                   "(PLANIFICATION_AUTO_AUTORISEE=true dans le .env du backend, puis redémarrer).",
+        demande = demande.model_copy(update={"automatique": False})
+        avertissement = (
+            "La planification automatique n'est pas autorisée sur ce serveur : synchronisation "
+            "normale effectuée (PLANIFICATION_AUTO_AUTORISEE=true dans le .env du backend pour l'activer)."
         )
     du = demande.du or date.today()
     jours = [du + timedelta(days=i) for i in range(demande.jours)]
@@ -186,6 +189,7 @@ def synchroniser(
         au=jours[-1],
         total_planifies=sum(r.nb_planifies for r in resultats),
         total_crees=sum(r.nb_crees for r in resultats),
+        avertissement=avertissement,
         total_restants=sum(_nb_en_attente(db, jour) for jour in jours),
         jours=resultats,
     )

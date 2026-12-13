@@ -303,11 +303,13 @@ function synchroniserJour(jour: string, options: OptionsAuto, createurId: number
   // Comme le backend : un soin créé automatiquement qui n'a pas pu être placé est retiré.
   const nonPlaces = crees.filter((x) => x.statut === "en_attente");
   rdvs = rdvs.filter((x) => !nonPlaces.includes(x));
-  const message = nonPlaces.length
-    ? `${nonPlaces.length} soin(s) quotidien(s) n'ont pas pu être placés et n'ont pas été créés (pas de créneau libre).`
+  const soinsImpossibles = nonPlaces.length
+    ? `${nonPlaces.length} soins (toilettes, kiné) n'ont pas pu être créés. Personnel insuffisant : `
+      + "pas de créneau libre chez les aides-soignantes ou les kinés."
     : "";
   return {
-    jour, statut: "optimal", message, nb_en_attente: enAttente.length, nb_planifies: planifies,
+    jour, statut: "optimal", message: "", soins_impossibles: soinsImpossibles,
+    nb_en_attente: enAttente.length, nb_planifies: planifies,
     nb_crees: crees.length - nonPlaces.length, incoherences: [],
     ignores: ignores.filter((i) => !nonPlaces.some((x) => x.id === i.rdv_id)),
   };

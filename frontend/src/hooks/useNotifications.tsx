@@ -33,7 +33,7 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
         <PopupMessage variante="erreur" titre={notif.titre ?? "Erreur"} onFermer={() => setNotif(null)}>
           {notif.message}
           {notif.details?.length ? (
-            <ul className="mt-[0.3rem] list-disc pl-[1.2rem] text-left text-[0.95rem]">
+            <ul className="mt-[0.3rem] max-h-[50vh] list-disc overflow-y-auto pl-[1.2rem] text-left text-[0.95rem]">
               {notif.details.map((d) => (
                 <li key={d}>{d}</li>
               ))}

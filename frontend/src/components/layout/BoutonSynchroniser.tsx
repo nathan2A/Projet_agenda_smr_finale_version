@@ -23,14 +23,24 @@ import { depuisIso, jourCourtEtDate } from "@/utils/dates";
 
 const JOURS_ENREGISTRES = ["rien_a_planifier", "optimal", "faisable"];
 
+const jourLisible = (iso: string) => jourCourtEtDate(depuisIso(`${iso}T12:00:00`));
+
+/**
+ * Mode automatique : jours où les soins quotidiens n'ont pas pu être créés
+ * (souvent faute de personnel). Affiché comme une erreur, à part du bilan.
+ */
+function soinsImpossibles(r: ResultatSynchronisation): string[] {
+  return r.jours.filter((j) => j.soinsImpossibles).map((j) => `${jourLisible(j.jour)} : ${j.soinsImpossibles}`);
+}
+
 /** Bilan affiché après le calcul : message principal + détails éventuels. */
 function bilan(r: ResultatSynchronisation): { ok: boolean; message: string; details: string[] } {
-  const jour = (iso: string) => jourCourtEtDate(depuisIso(`${iso}T12:00:00`));
-  const details: string[] = [];
+  const jour = jourLisible;
+  const details: string[] = r.avertissement ? [r.avertissement] : [];
   for (const j of r.jours) {
     if (!JOURS_ENREGISTRES.includes(j.statut)) {
       details.push(`${jour(j.jour)} : rien n'a été planifié. ${j.message}`);
-    } else if (j.message) {
+    } else if (j.message && !j.soinsImpossibles) {
       // Jour enregistré avec un avertissement (ex. soins quotidiens non ajoutés)
       details.push(`${jour(j.jour)} : ${j.message}`);
     }
@@ -74,7 +84,15 @@ export function BoutonSynchroniser({ lanceLeSolveur }: { lanceLeSolveur: boolean
       // On relit TOUT depuis la base : agendas, unités, listes.
       await queryClient.invalidateQueries();
       const b = bilan(resultat);
-      if (b.ok) succes(b.message);
+      const impossibles = soinsImpossibles(resultat);
+      if (impossibles.length) {
+        erreur(
+          "Pas assez de personnel pour créer automatiquement les soins de ces jours. "
+            + "Les autres RDV en attente ont été planifiés normalement.",
+          [...impossibles, ...b.details],
+          "Planification automatique impossible",
+        );
+      } else if (b.ok) succes(b.message);
       else erreur(b.message, b.details, "Synchronisation");
     } catch (e) {
       // Le calcul a pu enregistrer une partie des jours : on relit quand même.

@@ -28,6 +28,7 @@ export async function synchroniser(du: string, jours = JOURS_SYNCHRONISES): Prom
     au: r.au,
     totalPlanifies: r.total_planifies,
     totalCrees: r.total_crees ?? 0,
+    avertissement: r.avertissement ?? "",
     totalRestants: r.total_restants,
     jours: r.jours.map((j) => ({
       jour: j.jour,
@@ -36,6 +37,7 @@ export async function synchroniser(du: string, jours = JOURS_SYNCHRONISES): Prom
       nbEnAttente: j.nb_en_attente,
       nbPlanifies: j.nb_planifies,
       nbCrees: j.nb_crees ?? 0,
+      soinsImpossibles: j.soins_impossibles ?? "",
       ignores: j.ignores.map((i) => ({ rdvId: i.rdv_id, raison: i.raison })),
     })),
   };
