@@ -25,7 +25,10 @@ le .env du backend ; sinon synchronisation normale, avec un avertissement) :
 - le solveur choisit l'aide-soignante et le kiné des toilettes et rééducations
   sans soignant, et laisse `delai_toilette_reeducation` minutes entre les deux ;
 - si la journée est impossible avec ces soins en plus, ils ne sont pas créés et
-  la journée est planifiée comme sans le mode automatique (avec un message).
+  la journée est planifiée comme sans le mode automatique (avec un message) ;
+- pour aujourd'hui, les soins ne sont créés qu'avant HEURE_LIMITE_SOINS_DU_JOUR :
+  une fois la journée commencée, ils ne tiennent plus (repas de 11h à 14h, kinés
+  jusqu'à 18h) et la journée serait déclarée impossible.
 """
 
 import os
@@ -57,6 +60,11 @@ router = APIRouter(prefix="/planification", tags=["Planification"])
 # app.database charge déjà le .env (load_dotenv) à l'import.
 PLANIFICATION_AUTO_AUTORISEE = os.getenv("PLANIFICATION_AUTO_AUTORISEE", "false").strip().lower() == "true"
 
+# Soins quotidiens du jour même : créés seulement avant le début de l'équipe du
+# matin. Passé cette heure, il ne reste plus assez de créneaux (ex. à midi :
+# 34 séances de kiné à caser entre 14h et 18h) et la journée échouerait.
+HEURE_LIMITE_SOINS_DU_JOUR = time(6, 30)
+
 # Le solveur s'arrête si sa meilleure solution n'a pas progressé depuis ce délai
 ARRET_SANS_AMELIORATION_SECONDES = 3.0
 
@@ -87,6 +95,21 @@ def _synchroniser_jour(
     """
     if not demande.automatique:
         return _calculer_et_enregistrer(db, jour, demande, automatique=False)
+
+    maintenant = datetime.now()
+    if jour < maintenant.date() or (jour == maintenant.date() and maintenant.time() >= HEURE_LIMITE_SOINS_DU_JOUR):
+        # Journée commencée : pas de soins créés. On prévient seulement s'il en manque.
+        manquants = len(generer_soins_du_jour(db, jour, createur_id).rdvs)
+        db.rollback()  # retire les soins tout juste créés (flush seulement)
+        sortie = _calculer_et_enregistrer(db, jour, demande, automatique=True)
+        if manquants:
+            note = (
+                f"{manquants} soins (toilettes, kiné) non créés automatiquement : la journée a déjà "
+                f"commencé (création possible jusqu'à {HEURE_LIMITE_SOINS_DU_JOUR:%H:%M}). "
+                "Ils seront créés pour les jours suivants ; les ajouter à la main si besoin."
+            )
+            sortie.message = " ".join(filter(None, [sortie.message, note]))
+        return sortie
 
     soins = generer_soins_du_jour(db, jour, createur_id)  # flush seulement
     sortie = _calculer_et_enregistrer(db, jour, demande, automatique=True)

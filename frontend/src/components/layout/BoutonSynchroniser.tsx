@@ -87,7 +87,8 @@ export function BoutonSynchroniser({ lanceLeSolveur }: { lanceLeSolveur: boolean
       const impossibles = soinsImpossibles(resultat);
       if (impossibles.length) {
         erreur(
-          "Pas assez de personnel pour créer automatiquement les soins de ces jours. "
+          "Les soins automatiques (toilettes, kiné) n'ont pas pu être créés pour ces jours : "
+            + "personnel ou créneaux insuffisants (détail ci-dessous). "
             + "Les autres RDV en attente ont été planifiés normalement.",
           [...impossibles, ...b.details],
           "Planification automatique impossible",

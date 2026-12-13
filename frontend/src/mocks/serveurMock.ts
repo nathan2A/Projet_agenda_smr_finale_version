@@ -234,7 +234,10 @@ function creerSoinsQuotidiens(jour: string, createurId: number): RdvMock[] {
 }
 
 function synchroniserJour(jour: string, options: OptionsAuto, createurId: number) {
-  const crees = options.automatique ? creerSoinsQuotidiens(jour, createurId) : [];
+  // Comme le backend : pas de soins créés pour une journée déjà commencée (après 6h30)
+  const maintenant = versIsoLocal(new Date());
+  const journeeCommencee = `${jour}T06:30:00` <= maintenant;
+  const crees = options.automatique && !journeeCommencee ? creerSoinsQuotidiens(jour, createurId) : [];
   // Toilettes d'abord : le kiné d'un patient se place après sa toilette.
   const enAttente = rdvs
     .filter((x) => x.statut === "en_attente" && x.debut.slice(0, 10) === jour)
