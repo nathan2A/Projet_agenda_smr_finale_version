@@ -192,43 +192,124 @@ function calculerConflits(r: RdvMock): ConflitJSON[] {
 const enIso = (jour: string, minutes: number) =>
   `${jour}T${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}:00`;
 
-function synchroniserJour(jour: string) {
-  const enAttente = rdvs.filter((x) => x.statut === "en_attente" && x.debut.slice(0, 10) === jour);
+/** Mode automatique simulé (comme app/services/soins_quotidiens.py + choix du soignant). */
+interface OptionsAuto {
+  automatique: boolean;
+  delai: number; // minutes entre la fin de la toilette et le kiné
+}
+
+// Le mode démo n'a pas de type « Toilette » dans la charte : on l'ajoute ici.
+const TYPE_TOILETTE = { id: Math.max(...typesRdv.map((t) => t.id)) + 1, libelle: "Toilette", couleur: "#06B6D4", duree_par_defaut: 30 };
+typesRdv.push(TYPE_TOILETTE);
+const estToilette = (typeId: number) => typeId === TYPE_TOILETTE.id;
+const TYPE_KINE = typesRdv.find((t) => normaliser(t.libelle).includes("kine") && normaliser(t.libelle).includes("plateau"))!;
+const estKine = (typeId: number) => normaliser(typesRdv.find((t) => t.id === typeId)?.libelle ?? "").includes("kine");
+const LIEU_CHAMBRE = lieux.find((l) => normaliser(l.libelle).includes("chambre"))!;
+const LIEU_PLATEAU = lieux.find((l) => normaliser(l.libelle).includes("plateau"))!;
+const estAideSoignant = (u: UtilisateurMock) => normaliser(u.profession ?? "").includes("aide-soignant");
+const estKinesitherapeute = (u: UtilisateurMock) => normaliser(u.profession ?? "").includes("kine");
+
+/** Crée (en attente, sans soignant) la toilette et la séance de kiné qui manquent à chaque patient présent. */
+function creerSoinsQuotidiens(jour: string, createurId: number): RdvMock[] {
+  const presents = utilisateurs.filter(
+    (u) => u.role === "patient" && actif(u) && u.date_arrivee! <= jour && (!u.date_depart_prevue || u.date_depart_prevue >= jour),
+  );
+  const duJour = rdvs.filter((x) => x.debut.slice(0, 10) === jour && (x.statut === "planifie" || x.statut === "en_attente"));
+  const crees: RdvMock[] = [];
+  const creer = (patientId: number, type: { id: number; duree_par_defaut: number }, lieuId: number) => {
+    const r: RdvMock = {
+      id: prochainId++, debut: enIso(jour, 0), fin: enIso(jour, type.duree_par_defaut), statut: "en_attente",
+      commentaire: "Créé automatiquement (soins quotidiens).", createur_id: createurId, soignant_ids: [],
+      patient_id: patientId, type_id: type.id, lieu_id: lieuId,
+    };
+    rdvs.push(r);
+    crees.push(r);
+  };
+  for (const p of presents) {
+    const siens = duJour.filter((x) => x.patient_id === p.id);
+    if (!siens.some((x) => estToilette(x.type_id))) creer(p.id, TYPE_TOILETTE, LIEU_CHAMBRE.id);
+    if (p.apte !== false && !siens.some((x) => estKine(x.type_id))) creer(p.id, TYPE_KINE, LIEU_PLATEAU.id);
+  }
+  return crees;
+}
+
+function synchroniserJour(jour: string, options: OptionsAuto, createurId: number) {
+  const crees = options.automatique ? creerSoinsQuotidiens(jour, createurId) : [];
+  // Toilettes d'abord : le kiné d'un patient se place après sa toilette.
+  const enAttente = rdvs
+    .filter((x) => x.statut === "en_attente" && x.debut.slice(0, 10) === jour)
+    .sort((a, b) => Number(estToilette(b.type_id)) - Number(estToilette(a.type_id)) || a.id - b.id);
   if (!enAttente.length) {
-    return { jour, statut: "rien_a_planifier", message: "", nb_en_attente: 0, nb_planifies: 0, incoherences: [], ignores: [] };
+    return { jour, statut: "rien_a_planifier", message: "", nb_en_attente: 0, nb_planifies: 0, nb_crees: 0, incoherences: [], ignores: [] };
   }
   const ignores: { rdv_id: number; raison: string }[] = [];
   let planifies = 0;
   for (const r of enAttente) {
     const duree = heureDe(r.fin) - heureDe(r.debut);
-    const soignantsDuRdv = r.soignant_ids.map((id) => utilisateurs.find((u) => u.id === id)!);
-    const sansHoraire = soignantsDuRdv.filter((s) => !horairesDe(s));
-    if (sansHoraire.length) {
-      ignores.push({ rdv_id: r.id, raison: `Horaire inconnu pour ${sansHoraire.map((s) => formatNom(s)).join(", ")}.` });
+    // Soignant à choisir (mode automatique) : chaque aide-soignante ou kiné possible est essayé
+    const choisir = options.automatique && r.soignant_ids.length === 0 && r.patient_id != null
+      && (estToilette(r.type_id) || estKine(r.type_id));
+    const equipes: number[][] = choisir
+      ? utilisateurs
+          .filter((u) => actif(u) && (estToilette(r.type_id) ? estAideSoignant(u) : estKinesitherapeute(u)) && horairesDe(u))
+          .map((u) => [u.id])
+      : [r.soignant_ids];
+    if (!equipes.length) {
+      ignores.push({ rdv_id: r.id, raison: "Aucun soignant possible pour ce RDV." });
       continue;
     }
-    const debutMin = Math.max(8 * 60, ...soignantsDuRdv.map((s) => horairesDe(s)![1]));
-    const finMax = Math.min(20 * 60, ...soignantsDuRdv.map((s) => horairesDe(s)![2]));
-    const occupes = rdvs.filter(
-      (x) => x.statut === "planifie" && x.debut.slice(0, 10) === jour
-        && ((r.patient_id != null && x.patient_id === r.patient_id) || x.soignant_ids.some((id) => r.soignant_ids.includes(id))),
-    );
-    let place: number | null = null;
-    for (let t = debutMin; t + duree <= finMax && place === null; t += 5) {
-      const candidat = { debut: enIso(jour, t), fin: enIso(jour, t + duree) };
-      if (!occupes.some((x) => chevauche(x, candidat))) place = t;
+    // Kiné après la toilette du patient (+ délai), comme le backend
+    let auPlusTot = 8 * 60;
+    if (options.automatique && estKine(r.type_id) && r.patient_id != null) {
+      const toilettes = rdvs.filter((x) => x.patient_id === r.patient_id && x.statut === "planifie"
+        && x.debut.slice(0, 10) === jour && estToilette(x.type_id));
+      if (toilettes.length) auPlusTot = Math.max(auPlusTot, Math.min(...toilettes.map((x) => heureDe(x.fin))) + options.delai);
     }
-    if (place === null) {
-      ignores.push({ rdv_id: r.id, raison: "Aucun créneau libre ce jour-là." });
+    let meilleur: { t: number; soignants: number[] } | null = null;
+    let sansHoraire: UtilisateurMock[] = [];
+    for (const ids of equipes) {
+      const soignantsDuRdv = ids.map((id) => utilisateurs.find((u) => u.id === id)!);
+      sansHoraire = soignantsDuRdv.filter((s) => !horairesDe(s));
+      if (sansHoraire.length) continue;
+      const debutMin = Math.max(auPlusTot, ...soignantsDuRdv.map((s) => horairesDe(s)![1]));
+      const finMax = Math.min(20 * 60, ...soignantsDuRdv.map((s) => horairesDe(s)![2]));
+      const occupes = rdvs.filter(
+        (x) => x.statut === "planifie" && x.debut.slice(0, 10) === jour
+          && ((r.patient_id != null && x.patient_id === r.patient_id) || x.soignant_ids.some((id) => ids.includes(id))),
+      );
+      for (let t = debutMin; t + duree <= finMax; t += 5) {
+        const candidat = { debut: enIso(jour, t), fin: enIso(jour, t + duree) };
+        if (!occupes.some((x) => chevauche(x, candidat))) {
+          if (!meilleur || t < meilleur.t) meilleur = { t, soignants: ids };
+          break;
+        }
+      }
+    }
+    if (!meilleur) {
+      ignores.push({
+        rdv_id: r.id,
+        raison: sansHoraire.length
+          ? `Horaire inconnu pour ${sansHoraire.map((s) => formatNom(s)).join(", ")}.`
+          : "Aucun créneau libre ce jour-là.",
+      });
       continue;
     }
-    r.debut = enIso(jour, place);
-    r.fin = enIso(jour, place + duree);
+    r.debut = enIso(jour, meilleur.t);
+    r.fin = enIso(jour, meilleur.t + duree);
+    r.soignant_ids = meilleur.soignants;
     r.statut = "planifie";
     planifies++;
   }
+  // Comme le backend : un soin créé automatiquement qui n'a pas pu être placé est retiré.
+  const nonPlaces = crees.filter((x) => x.statut === "en_attente");
+  rdvs = rdvs.filter((x) => !nonPlaces.includes(x));
+  const message = nonPlaces.length
+    ? `${nonPlaces.length} soin(s) quotidien(s) n'ont pas pu être placés et n'ont pas été créés (pas de créneau libre).`
+    : "";
   return {
-    jour, statut: "optimal", message: "", nb_en_attente: enAttente.length, nb_planifies: planifies, incoherences: [], ignores,
+    jour, statut: "optimal", message, nb_en_attente: enAttente.length, nb_planifies: planifies,
+    nb_crees: crees.length - nonPlaces.length, incoherences: [],
+    ignores: ignores.filter((i) => !nonPlaces.some((x) => x.id === i.rdv_id)),
   };
 }
 
@@ -455,18 +536,20 @@ function router(r: Requete): Reponse {
   if (methode === "POST" && chemin === "/planification/synchroniser") {
     const refus = reserveSoignant();
     if (refus) return refus;
-    const demande = (r.json ?? {}) as { du?: string; jours?: number };
+    const demande = (r.json ?? {}) as { du?: string; jours?: number; automatique?: boolean; delai_toilette_reeducation?: number };
+    const options: OptionsAuto = { automatique: !!demande.automatique, delai: demande.delai_toilette_reeducation ?? 0 };
     const du = demande.du ?? new Date().toISOString().slice(0, 10);
     const jours = Array.from({ length: demande.jours ?? 7 }, (_, i) => {
       const d = new Date(`${du}T12:00:00`);
       d.setDate(d.getDate() + i);
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
     });
-    const resultats = jours.map(synchroniserJour);
+    const resultats = jours.map((j) => synchroniserJour(j, options, moi.id));
     return ok({
       du: jours[0],
       au: jours[jours.length - 1],
       total_planifies: resultats.reduce((n, j) => n + j.nb_planifies, 0),
+      total_crees: resultats.reduce((n, j) => n + j.nb_crees, 0),
       total_restants: rdvs.filter((x) => x.statut === "en_attente" && jours.includes(x.debut.slice(0, 10))).length,
       jours: resultats,
     });

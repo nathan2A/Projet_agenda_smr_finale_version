@@ -28,27 +28,39 @@ pas de nouvelle dépendance (`ortools` est déjà dans `requirements.txt`).
 
 ## 1 bis. Planification automatique (option)
 
-Activée par `VITE_PLANIFICATION_AUTO=true` dans `frontend/.env` (vrai backend seulement ; relancer
-`npm run dev`). Le bouton « Synchroniser » envoie alors `automatique: true` et, pour chaque jour :
+**Activation** (deux interrupteurs, puis relancer le backend et `npm run dev`) :
+- `VITE_PLANIFICATION_AUTO=true` dans `frontend/.env` : le bouton « Synchroniser » la demande ;
+- `PLANIFICATION_AUTO_AUTORISEE=true` dans le `.env` du backend : le serveur l'accepte. Sans cela,
+  la demande est refusée (403), même venant d'un soignant connecté : c'est le serveur qui décide,
+  pas le navigateur.
 
-1. **Création des soins quotidiens** (`app/services/soins_quotidiens.py`) : chaque patient présent
+En mode démo (`VITE_USE_MOCK=true`), seule la première variable compte ; le faux serveur simule le
+même fonctionnement avec un placement « au plus tôt ».
+
+**Données nécessaires** : un type de RDV « Toilette », un type « Kiné », les lieux « Chambre du
+patient » et « Plateau kiné », des aides-soignantes et une équipe pour chaque soignant non kiné.
+`python preparer_planification_auto.py` ajoute ce qui manque (sans doublon, sans rien modifier
+d'existant) ; `seed.py` l'appelle automatiquement.
+
+**Pour chaque jour**, le bouton « Synchroniser » :
+1. **crée les soins quotidiens** (`app/services/soins_quotidiens.py`) : chaque patient présent
    reçoit la toilette qui lui manque ce jour-là, et une séance de kiné s'il est « Apte ». Ces RDV
-   sont « en attente », sans soignant ni horaire. Il faut un type de RDV dont le libellé contient
-   « toilette », un type « Kiné », un lieu « Chambre du patient » et un « Plateau kiné » ; sinon
-   un avertissement le dit.
-2. **Choix du soignant par le solveur** (`ConfigPlanification.choisir_soignants`) : toute toilette
-   ou rééducation en attente **sans soignant** reçoit une aide-soignante (profession
-   « aide-soignant(e) » ou « AS ») ou un kiné, en respectant ses horaires et ses autres RDV.
-3. **Délai toilette → kiné** (`delai_toilette_reeducation_minutes`, `VITE_DELAI_TOILETTE_KINE_MIN`) :
-   la séance de kiné commence au moins ce nombre de minutes après la fin de la toilette.
+   sont « en attente », sans soignant ni horaire ;
+2. **laisse le solveur choisir le soignant** (`ConfigPlanification.choisir_soignants`) : toute
+   toilette ou rééducation en attente **sans soignant** reçoit une aide-soignante (profession
+   « aide-soignant(e) » ou « AS ») ou un kiné, en respectant ses horaires, ses autres RDV, ses
+   temps de déplacement et de préparation ;
+3. **impose le délai toilette → kiné** (`delai_toilette_reeducation_minutes`,
+   `VITE_DELAI_TOILETTE_KINE_MIN`).
 
 Si la journée est impossible avec ces soins en plus (ex. pas assez d'aides-soignantes), ils ne
 sont pas créés : la journée est planifiée comme sans l'option, et le bilan explique pourquoi.
 
-Limites : les aides-soignantes doivent avoir leur équipe renseignée (`remplir_equipes.py`) ; les
-déplacements et préparations (`temps_deplacement`, `temps_preparation`) ne s'appliquent pas encore
-aux RDV dont le soignant est choisi par le solveur ; le mode mock ignore l'option. Le solveur trouve
-vite un bon planning mais prouve rarement qu'il est optimal : il utilise alors ses 20 s par jour.
+**Durée du calcul** : le solveur trouve souvent vite le bon planning mais peine à prouver qu'il
+est optimal. La synchronisation l'arrête donc dès que sa meilleure solution n'a pas progressé
+depuis 3 s (`arret_sans_amelioration_secondes`, statut « faisable ») ; la limite de 20 s par jour
+reste un maximum. Sur 15 patients, 5 aides-soignantes et 5 kinés : 3 s au lieu de 20 s, même
+planning.
 
 ## 2. Ce qui est enregistré, ce qui reste calculé
 

@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import logging
 import math
+import threading
 import time as chrono
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
@@ -336,6 +337,11 @@ class ConfigPlanification:
     pas_avant: Optional[datetime] = None
 
     temps_limite_secondes: float = TEMPS_LIMITE_SECONDES
+    # Arrêt anticipé : si aucune meilleure solution n'est trouvée pendant ce
+    # nombre de secondes, on garde la meilleure (statut « faisable »). Utile
+    # car le solveur trouve souvent vite le bon planning mais peine à prouver
+    # qu'il est optimal, et utilise alors tout son temps. None : pas d'arrêt anticipé.
+    arret_sans_amelioration_secondes: Optional[float] = None
     nb_workers: int = 8
 
 
@@ -1137,17 +1143,48 @@ class PlanificateurJournee:
                         _tranches_haut(self.ecart_minutes(o.lieu, o.type, lieu_t, type_t)),
                     )
 
-    def _ordonner(self, nom, debut_a, fin_a, debut_b, fin_b, ecart_ab: int, ecart_ba: int):
+        # RDV dont le soignant est choisi par le solveur : mêmes délais, mais
+        # seulement si c'est bien ce soignant qui est choisi (conditions).
+        for t in self.taches.values():
+            lieu_t, type_t = _cle(t.rdv.lieu.libelle), _cle(t.rdv.type.libelle)
+            for sid, (choisi_t, _) in t.choix.items():
+                autres = []  # (rdv, début, fin, lieu, type, conditions)
+                for u in representants:
+                    if u.rdv.id == t.rdv.id:
+                        continue
+                    if any(x.id == sid for x in u.rdv.soignants):
+                        autres.append((f"{u.rdv.id}", u.debut, u.fin, u.rdv, []))
+                    elif sid in u.choix and u.rdv.id > t.rdv.id:  # chaque paire une fois
+                        autres.append((f"{u.rdv.id}", u.debut, u.fin, u.rdv, [u.choix[sid][0]]))
+                for nom, debut_u, fin_u, rdv_u, conditions in autres:
+                    lieu_u, type_u = _cle(rdv_u.lieu.libelle), _cle(rdv_u.type.libelle)
+                    self._ordonner(
+                        f"{t.rdv.id}_{nom}_{sid}", t.debut, t.fin, debut_u, fin_u,
+                        _tranches_haut(self.ecart_minutes(lieu_t, type_t, lieu_u, type_u)),
+                        _tranches_haut(self.ecart_minutes(lieu_u, type_u, lieu_t, type_t)),
+                        [choisi_t] + conditions,
+                    )
+                for o in self.occupations_soignant.get(sid, []):
+                    self._ordonner(
+                        f"{t.rdv.id}_fixe{o.rdv_ids[0]}_{sid}", t.debut, t.fin, o.debut, o.fin,
+                        _tranches_haut(self.ecart_minutes(lieu_t, type_t, o.lieu, o.type)),
+                        _tranches_haut(self.ecart_minutes(o.lieu, o.type, lieu_t, type_t)),
+                        [choisi_t],
+                    )
+
+    def _ordonner(self, nom, debut_a, fin_a, debut_b, fin_b, ecart_ab: int, ecart_ba: int, conditions=()):
         """Contrainte : A et B ne se chevauchent pas ET respectent un écart (en tranches).
 
         Une variable booléenne choisit l'ordre : A avant B (écart ecart_ab) ou
         B avant A (écart ecart_ba). Écarts nuls : rien à ajouter, AddNoOverlap suffit.
+        `conditions` : booléens qui doivent tous être vrais pour que la contrainte
+        s'applique (ex. « ce soignant est choisi pour A et pour B »).
         """
         if ecart_ab == 0 and ecart_ba == 0:
             return  # AddNoOverlap suffit
         a_avant_b = self.model.NewBoolVar(f"ordre_{nom}")
-        self.model.Add(debut_b >= fin_a + ecart_ab).OnlyEnforceIf(a_avant_b)
-        self.model.Add(debut_a >= fin_b + ecart_ba).OnlyEnforceIf(a_avant_b.Not())
+        self.model.Add(debut_b >= fin_a + ecart_ab).OnlyEnforceIf([a_avant_b, *conditions])
+        self.model.Add(debut_a >= fin_b + ecart_ba).OnlyEnforceIf([a_avant_b.Not(), *conditions])
 
     # ------------------------------------------------------------------
     # Conformité des RDV fixes (signalée, jamais corrigée)
@@ -1277,10 +1314,11 @@ class PlanificateurJournee:
             # Le temps restant est partagé entre les niveaux qui restent.
             solver.parameters.max_time_in_seconds = restant / (len(niveaux) - i)
             solver.parameters.num_workers = self.config.nb_workers
-            statut = solver.Solve(self.model)
+            statut, arrete = self._lancer(solver, objectif is not None)
             etapes.append({
                 "priorite": priorite,
                 "statut": solver.StatusName(statut),
+                "arret_sans_amelioration": arrete,
                 "objectif": solver.ObjectiveValue() if objectif is not None and statut in (cp_model.OPTIMAL, cp_model.FEASIBLE) else None,
                 "duree_s": round(solver.WallTime(), 2),
             })
@@ -1312,6 +1350,46 @@ class PlanificateurJournee:
         if valeurs is None:
             return "inconnu", None, etapes  # délai épuisé avant toute solution
         return ("optimal" if tout_optimal else "faisable"), valeurs, etapes
+
+    def _lancer(self, solver, avec_objectif: bool) -> tuple[int, bool]:
+        """
+        Lance le solveur. Avec arret_sans_amelioration_secondes, une surveillance
+        en parallèle arrête la recherche quand aucune meilleure solution n'est
+        apparue depuis ce délai (jamais avant la première solution).
+        Renvoie (statut, arrêté_par_la_surveillance).
+        """
+        delai = self.config.arret_sans_amelioration_secondes
+        if not delai or not avec_objectif:
+            return solver.Solve(self.model), False
+
+        class _Suivi(cp_model.CpSolverSolutionCallback):
+            def __init__(self):
+                super().__init__()
+                self.derniere: Optional[float] = None
+
+            def on_solution_callback(self):
+                # En minimisation, chaque solution signalée améliore la précédente.
+                self.derniere = chrono.monotonic()
+
+        suivi = _Suivi()
+        fini = threading.Event()
+        arrete = threading.Event()
+
+        def surveiller():
+            while not fini.wait(0.1):
+                if suivi.derniere is not None and chrono.monotonic() - suivi.derniere > delai:
+                    arrete.set()
+                    solver.stop_search()
+                    return
+
+        surveillance = threading.Thread(target=surveiller, daemon=True)
+        surveillance.start()
+        try:
+            statut = solver.Solve(self.model, suivi)
+        finally:
+            fini.set()
+            surveillance.join()
+        return statut, arrete.is_set() and statut != cp_model.OPTIMAL
 
     # ------------------------------------------------------------------
     # 10. Vérification indépendante

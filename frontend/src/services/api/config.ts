@@ -4,7 +4,8 @@ export const API_URL = (import.meta.env.VITE_API_URL || "/api").replace(/\/$/, "
 export const POLLING_MS = Number(import.meta.env.VITE_POLLING_MS) || 30_000;
 
 /**
- * Planification automatique (bouton « Synchroniser », vrai backend seulement) :
+ * Planification automatique (bouton « Synchroniser ») ; le vrai backend doit aussi
+ * l'autoriser (PLANIFICATION_AUTO_AUTORISEE=true dans son .env) :
  * crée les toilettes et séances de kiné manquantes et laisse le solveur choisir
  * l'aide-soignante et le kiné. Désactivée si absente ou différente de "true".
  */

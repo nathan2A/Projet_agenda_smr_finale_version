@@ -17,8 +17,9 @@ de la période, puis enregistre les créneaux trouvés.
 - Si OR-Tools ne peut pas être chargé sur cet ordinateur : 503 avec un
   message clair (le reste de l'application fonctionne normalement).
 
-Mode automatique (`automatique: true`, activé par VITE_PLANIFICATION_AUTO dans
-frontend/.env) :
+Mode automatique (`automatique: true`, envoyé quand VITE_PLANIFICATION_AUTO=true
+dans frontend/.env, et accepté seulement si PLANIFICATION_AUTO_AUTORISEE=true dans
+le .env du backend, sinon 403) :
 - crée pour chaque patient présent la toilette et la séance de kiné qui lui
   manquent ce jour-là (app/services/soins_quotidiens.py) ;
 - le solveur choisit l'aide-soignante et le kiné des toilettes et rééducations
@@ -27,6 +28,7 @@ frontend/.env) :
   la journée est planifiée comme sans le mode automatique (avec un message).
 """
 
+import os
 from datetime import date, datetime, time, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -47,6 +49,15 @@ from app.services.planification import (
 from app.services.soins_quotidiens import generer_soins_du_jour
 
 router = APIRouter(prefix="/planification", tags=["Planification"])
+
+# Le mode automatique crée des RDV : c'est le serveur qui l'autorise (variable
+# PLANIFICATION_AUTO_AUTORISEE du .env du backend), pas le navigateur. Sans elle,
+# une demande `automatique: true` est refusée (403), même venant d'un soignant.
+# app.database charge déjà le .env (load_dotenv) à l'import.
+PLANIFICATION_AUTO_AUTORISEE = os.getenv("PLANIFICATION_AUTO_AUTORISEE", "false").strip().lower() == "true"
+
+# Le solveur s'arrête si sa meilleure solution n'a pas progressé depuis ce délai
+ARRET_SANS_AMELIORATION_SECONDES = 3.0
 
 # Identifiant arbitraire du verrou PostgreSQL « synchronisation en cours »
 VERROU_SYNCHRONISATION = 718_204
@@ -105,7 +116,13 @@ def _calculer_et_enregistrer(
     if en_attente == 0:
         return schemas.JourSynchroniseOut(jour=jour, statut="rien_a_planifier")
 
-    config = ConfigPlanification(ignorer_rdv_sans_horaire=True, pas_avant=datetime.now())
+    config = ConfigPlanification(
+        ignorer_rdv_sans_horaire=True,
+        pas_avant=datetime.now(),
+        # Le bon planning est en général trouvé en quelques secondes : inutile
+        # d'attendre les 20 s complètes pour une preuve d'optimalité.
+        arret_sans_amelioration_secondes=ARRET_SANS_AMELIORATION_SECONDES,
+    )
     if automatique:
         config.choisir_soignants = True
         config.delai_toilette_reeducation_minutes = demande.delai_toilette_reeducation
@@ -142,6 +159,12 @@ def synchroniser(
     """
     if not ORTOOLS_DISPONIBLE:
         raise HTTPException(status_code=503, detail=MESSAGE_SOLVEUR_INDISPONIBLE)
+    if demande.automatique and not PLANIFICATION_AUTO_AUTORISEE:
+        raise HTTPException(
+            status_code=403,
+            detail="La planification automatique n'est pas autorisée sur ce serveur "
+                   "(PLANIFICATION_AUTO_AUTORISEE=true dans le .env du backend, puis redémarrer).",
+        )
     du = demande.du or date.today()
     jours = [du + timedelta(days=i) for i in range(demande.jours)]
 
