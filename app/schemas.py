@@ -735,6 +735,12 @@ class SynchronisationDemande(Schema):
     """Période à planifier : `jours` jours à partir de `du` (aujourd'hui par défaut)."""
     du: Optional[date] = None
     jours: int = Field(7, ge=1, le=14)
+    # Planification automatique (VITE_PLANIFICATION_AUTO côté frontend) :
+    # crée les toilettes et séances de kiné manquantes, et laisse le solveur
+    # choisir l'aide-soignante et le kiné de chaque RDV sans soignant.
+    automatique: bool = False
+    # Minutes minimum entre la fin de la toilette et le début du kiné (mode automatique)
+    delai_toilette_reeducation: int = Field(0, ge=0, le=240)
 
 
 class IncoherenceOut(Schema):
@@ -766,6 +772,7 @@ class JourSynchroniseOut(Schema):
     message: str = ""
     nb_en_attente: int = 0
     nb_planifies: int = 0
+    nb_crees: int = 0  # soins quotidiens créés automatiquement (mode automatique)
     incoherences: list[IncoherenceOut] = []
     ignores: list[RdvIgnoreOut] = []
 
@@ -776,6 +783,7 @@ class SynchronisationOut(Schema):
     du: date
     au: date
     total_planifies: int
+    total_crees: int = 0  # soins quotidiens créés automatiquement (mode automatique)
     total_restants: int  # RDV toujours en attente sur la période
     jours: list[JourSynchroniseOut]
 

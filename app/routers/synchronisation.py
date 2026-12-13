@@ -16,6 +16,15 @@ de la période, puis enregistre les créneaux trouvés.
   pendant le calcul reçoit 409, même avec plusieurs processus serveur.
 - Si OR-Tools ne peut pas être chargé sur cet ordinateur : 503 avec un
   message clair (le reste de l'application fonctionne normalement).
+
+Mode automatique (`automatique: true`, activé par VITE_PLANIFICATION_AUTO dans
+frontend/.env) :
+- crée pour chaque patient présent la toilette et la séance de kiné qui lui
+  manquent ce jour-là (app/services/soins_quotidiens.py) ;
+- le solveur choisit l'aide-soignante et le kiné des toilettes et rééducations
+  sans soignant, et laisse `delai_toilette_reeducation` minutes entre les deux ;
+- si la journée est impossible avec ces soins en plus, ils ne sont pas créés et
+  la journée est planifiée comme sans le mode automatique (avec un message).
 """
 
 from datetime import date, datetime, time, timedelta
@@ -35,6 +44,7 @@ from app.services.planification import (
     ConflitConcurrent,
     PlanificateurJournee,
 )
+from app.services.soins_quotidiens import generer_soins_du_jour
 
 router = APIRouter(prefix="/planification", tags=["Planification"])
 
@@ -54,20 +64,52 @@ def _nb_en_attente(db: Session, jour: date) -> int:
     )
 
 
-def _synchroniser_jour(db: Session, jour: date) -> schemas.JourSynchroniseOut:
+def _synchroniser_jour(
+    db: Session, jour: date, demande: schemas.SynchronisationDemande, createur_id: int
+) -> schemas.JourSynchroniseOut:
     """Lance le solveur sur un jour et enregistre le résultat s'il est valide.
 
     Aucun RDV n'est placé avant l'heure actuelle (pas_avant). Si un autre
     utilisateur a modifié l'agenda pendant le calcul (ConflitConcurrent), rien
     n'est enregistré et le jour est renvoyé avec le statut "conflit".
     """
+    if not demande.automatique:
+        return _calculer_et_enregistrer(db, jour, demande, automatique=False)
+
+    soins = generer_soins_du_jour(db, jour, createur_id)  # flush seulement
+    sortie = _calculer_et_enregistrer(db, jour, demande, automatique=True)
+    if soins.rdvs and sortie.statut not in ("optimal", "faisable"):
+        # Impossible avec les soins en plus : on les retire (rollback) et on
+        # planifie la journée sans eux.
+        raison = sortie.message
+        db.rollback()
+        sortie = _calculer_et_enregistrer(db, jour, demande, automatique=True)
+        soins.avertissements.append(
+            f"Les {len(soins.rdvs)} soins quotidiens (toilettes, kiné) n'ont pas pu être ajoutés ce jour-là : {raison}"
+        )
+    elif sortie.statut in ("optimal", "faisable"):
+        sortie.nb_crees = len(soins.rdvs)
+    if soins.avertissements:
+        sortie.message = " ".join(filter(None, [sortie.message, *soins.avertissements]))
+        sortie.incoherences += [
+            schemas.IncoherenceOut(code="SOINS_QUOTIDIENS", gravite="avertissement", message=a)
+            for a in soins.avertissements
+        ]
+    return sortie
+
+
+def _calculer_et_enregistrer(
+    db: Session, jour: date, demande: schemas.SynchronisationDemande, automatique: bool
+) -> schemas.JourSynchroniseOut:
     en_attente = _nb_en_attente(db, jour)
     if en_attente == 0:
         return schemas.JourSynchroniseOut(jour=jour, statut="rien_a_planifier")
 
-    planificateur = PlanificateurJournee(
-        db, jour, ConfigPlanification(ignorer_rdv_sans_horaire=True, pas_avant=datetime.now())
-    )
+    config = ConfigPlanification(ignorer_rdv_sans_horaire=True, pas_avant=datetime.now())
+    if automatique:
+        config.choisir_soignants = True
+        config.delai_toilette_reeducation_minutes = demande.delai_toilette_reeducation
+    planificateur = PlanificateurJournee(db, jour, config)
     resultat = planificateur.planifier()
     sortie = schemas.JourSynchroniseOut(
         jour=jour,
@@ -111,7 +153,7 @@ def synchroniser(
                 detail="Une synchronisation est déjà en cours. Réessayez dans quelques secondes.",
             )
         try:
-            resultats = [_synchroniser_jour(db, jour) for jour in jours]
+            resultats = [_synchroniser_jour(db, jour, demande, soignant.id) for jour in jours]
         finally:
             verrou.execute(text("SELECT pg_advisory_unlock(:cle)"), {"cle": VERROU_SYNCHRONISATION})
             verrou.commit()
@@ -120,6 +162,7 @@ def synchroniser(
         du=jours[0],
         au=jours[-1],
         total_planifies=sum(r.nb_planifies for r in resultats),
+        total_crees=sum(r.nb_crees for r in resultats),
         total_restants=sum(_nb_en_attente(db, jour) for jour in jours),
         jours=resultats,
     )

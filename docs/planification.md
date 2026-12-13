@@ -26,6 +26,30 @@ la grille et ne déclenche pas d'avertissement de conflit tant qu'il n'est pas p
 **Aucune modification de la base n'est nécessaire** : pas de nouvelle table, pas de migration,
 pas de nouvelle dépendance (`ortools` est déjà dans `requirements.txt`).
 
+## 1 bis. Planification automatique (option)
+
+Activée par `VITE_PLANIFICATION_AUTO=true` dans `frontend/.env` (vrai backend seulement ; relancer
+`npm run dev`). Le bouton « Synchroniser » envoie alors `automatique: true` et, pour chaque jour :
+
+1. **Création des soins quotidiens** (`app/services/soins_quotidiens.py`) : chaque patient présent
+   reçoit la toilette qui lui manque ce jour-là, et une séance de kiné s'il est « Apte ». Ces RDV
+   sont « en attente », sans soignant ni horaire. Il faut un type de RDV dont le libellé contient
+   « toilette », un type « Kiné », un lieu « Chambre du patient » et un « Plateau kiné » ; sinon
+   un avertissement le dit.
+2. **Choix du soignant par le solveur** (`ConfigPlanification.choisir_soignants`) : toute toilette
+   ou rééducation en attente **sans soignant** reçoit une aide-soignante (profession
+   « aide-soignant(e) » ou « AS ») ou un kiné, en respectant ses horaires et ses autres RDV.
+3. **Délai toilette → kiné** (`delai_toilette_reeducation_minutes`, `VITE_DELAI_TOILETTE_KINE_MIN`) :
+   la séance de kiné commence au moins ce nombre de minutes après la fin de la toilette.
+
+Si la journée est impossible avec ces soins en plus (ex. pas assez d'aides-soignantes), ils ne
+sont pas créés : la journée est planifiée comme sans l'option, et le bilan explique pourquoi.
+
+Limites : les aides-soignantes doivent avoir leur équipe renseignée (`remplir_equipes.py`) ; les
+déplacements et préparations (`temps_deplacement`, `temps_preparation`) ne s'appliquent pas encore
+aux RDV dont le soignant est choisi par le solveur ; le mode mock ignore l'option. Le solveur trouve
+vite un bon planning mais prouve rarement qu'il est optimal : il utilise alors ses 20 s par jour.
+
 ## 2. Ce qui est enregistré, ce qui reste calculé
 
 | Élément | Enregistré en base ? |

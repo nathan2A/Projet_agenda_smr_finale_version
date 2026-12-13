@@ -30,13 +30,17 @@ function bilan(r: ResultatSynchronisation): { ok: boolean; message: string; deta
   for (const j of r.jours) {
     if (!JOURS_ENREGISTRES.includes(j.statut)) {
       details.push(`${jour(j.jour)} : rien n'a été planifié. ${j.message}`);
+    } else if (j.message) {
+      // Jour enregistré avec un avertissement (ex. soins quotidiens non ajoutés)
+      details.push(`${jour(j.jour)} : ${j.message}`);
     }
     for (const i of j.ignores) details.push(`${jour(j.jour)}, RDV ${i.rdvId} écarté : ${i.raison}`);
   }
   const planifies =
-    r.totalPlanifies === 0
+    (r.totalPlanifies === 0
       ? "Aucun nouveau RDV planifié"
-      : `${r.totalPlanifies} RDV planifié${r.totalPlanifies > 1 ? "s" : ""}`;
+      : `${r.totalPlanifies} RDV planifié${r.totalPlanifies > 1 ? "s" : ""}`) +
+    (r.totalCrees > 0 ? ` (dont ${r.totalCrees} soin${r.totalCrees > 1 ? "s" : ""} créé${r.totalCrees > 1 ? "s" : ""} automatiquement)` : "");
   if (details.length) {
     return {
       ok: false,

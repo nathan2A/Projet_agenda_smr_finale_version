@@ -168,6 +168,8 @@ export interface JourSynchronise {
   message: string;
   nbEnAttente: number;
   nbPlanifies: number;
+  /** Soins quotidiens créés automatiquement (VITE_PLANIFICATION_AUTO). */
+  nbCrees: number;
   ignores: { rdvId: number; raison: string }[];
 }
 
@@ -175,6 +177,7 @@ export interface ResultatSynchronisation {
   du: string;
   au: string;
   totalPlanifies: number;
+  totalCrees: number;
   totalRestants: number;
   jours: JourSynchronise[];
 }

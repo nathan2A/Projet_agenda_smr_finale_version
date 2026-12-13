@@ -5,6 +5,7 @@
  */
 import type { ResultatSynchronisation } from "@/types";
 import { appeler } from "./client";
+import { DELAI_TOILETTE_KINE_MIN, PLANIFICATION_AUTO } from "./config";
 import type { SynchronisationJSON } from "./backendTypes";
 
 /** Nombre de jours planifiés à partir d'aujourd'hui. */
@@ -15,12 +16,18 @@ export async function synchroniser(du: string, jours = JOURS_SYNCHRONISES): Prom
   const r = await appeler<SynchronisationJSON>({
     methode: "POST",
     chemin: "/planification/synchroniser",
-    json: { du, jours },
+    json: {
+      du,
+      jours,
+      automatique: PLANIFICATION_AUTO,
+      delai_toilette_reeducation: PLANIFICATION_AUTO ? DELAI_TOILETTE_KINE_MIN : 0,
+    },
   });
   return {
     du: r.du,
     au: r.au,
     totalPlanifies: r.total_planifies,
+    totalCrees: r.total_crees ?? 0,
     totalRestants: r.total_restants,
     jours: r.jours.map((j) => ({
       jour: j.jour,
@@ -28,6 +35,7 @@ export async function synchroniser(du: string, jours = JOURS_SYNCHRONISES): Prom
       message: j.message,
       nbEnAttente: j.nb_en_attente,
       nbPlanifies: j.nb_planifies,
+      nbCrees: j.nb_crees ?? 0,
       ignores: j.ignores.map((i) => ({ rdvId: i.rdv_id, raison: i.raison })),
     })),
   };

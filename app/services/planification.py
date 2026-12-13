@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Optional
 
-from sqlalchemy import select, update
+from sqlalchemy import insert, select, update
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.models import (
@@ -132,13 +132,13 @@ def est_type(libelle: str, *mots: str) -> bool:
     return any(mot.casefold() in texte for mot in mots)
 
 
-def est_toilette(rdv: RDV) -> bool:
-    return est_type(rdv.type.libelle, "toilette", "toilettes", "toilette au lit")
+def est_type_toilette(libelle: str) -> bool:
+    return est_type(libelle, "toilette", "toilettes", "toilette au lit")
 
 
-def est_reeducation(rdv: RDV) -> bool:
+def est_type_reeducation(libelle: str) -> bool:
     return est_type(
-        rdv.type.libelle,
+        libelle,
         "rééducation",
         "reeducation",
         "kiné",
@@ -146,6 +146,14 @@ def est_reeducation(rdv: RDV) -> bool:
         "kinésithérapie",
         "kinesitherapie",
     )
+
+
+def est_toilette(rdv: RDV) -> bool:
+    return est_type_toilette(rdv.type.libelle)
+
+
+def est_reeducation(rdv: RDV) -> bool:
+    return est_type_reeducation(rdv.type.libelle)
 
 
 def est_repas(rdv: RDV) -> bool:
@@ -157,14 +165,13 @@ def est_kine(soignant: Soignant) -> bool:
 
 
 def est_aide_soignant(soignant: Soignant) -> bool:
-    # Attention : "as" est cherché comme morceau de texte, il est donc aussi
-    # trouvé dans des professions comme « assistante sociale ».
-    return est_type(
-        soignant.profession,
-        "aide-soignante",
-        "aide-soignant",
-        "as",
-    )
+    """Aide-soignant(e) : « aide-soignant(e) », « aide soignant(e) » ou exactement « AS ».
+
+    « as » n'est pas cherché comme morceau de texte : il serait trouvé dans
+    « assistante sociale » ou « mobilisation passive ».
+    """
+    profession = _cle(soignant.profession)
+    return profession == "as" or est_type(profession, "aide-soignant", "aide soignant")
 
 
 def est_plateau(lieu: Lieu) -> bool:
@@ -310,6 +317,16 @@ class ConfigPlanification:
     #   True : ces RDV sont écartés (listés dans `ignores`), les autres sont planifiés.
     ignorer_rdv_sans_horaire: bool = False
 
+    # Toilette et rééducation en attente SANS soignant : le solveur choisit
+    # lui-même qui s'en occupe (une aide-soignante pour une toilette, un kiné
+    # pour une rééducation), en respectant leurs horaires et leurs autres RDV.
+    # False (défaut) : ces RDV sont planifiés sans soignant, comme avant.
+    choisir_soignants: bool = False
+
+    # Minutes minimum entre la fin de la toilette d'un patient et le début de
+    # sa rééducation (temps pour être prêt : habillage, transfert…).
+    delai_toilette_reeducation_minutes: int = 0
+
     # Ne planifier que ces RDV en attente (None : tous ceux de la journée).
     # Les autres RDV en attente sont laissés tels quels et ne bloquent rien.
     rdv_ids: Optional[set[int]] = None
@@ -353,6 +370,8 @@ class PropositionRDV:
     debut_lu: datetime
     fin_lu: datetime
     duree_ajustee: bool  # durée arrondie à la tranche de 5 minutes supérieure
+    # Soignants choisis par le solveur (choisir_soignants), ajoutés au RDV à l'enregistrement
+    soignants_ajoutes: list[int] = field(default_factory=list)
 
     def vers_dict(self) -> dict:
         return {
@@ -448,6 +467,9 @@ class _Tache:
     representant: bool           # premier RDV de sa séance (porte les soignants)
     duree_ajustee: bool
     ecarts: list = field(default_factory=list)  # (variable, poids) des préférences souples
+    # Soignant à choisir (choisir_soignants) : soignant_id -> (booléen « c'est lui »,
+    # intervalle optionnel présent seulement s'il est choisi)
+    choix: dict = field(default_factory=dict)
 
 
 def _fusionner(occupations: list[_Occupation]) -> list[tuple[int, int]]:
@@ -511,6 +533,7 @@ class PlanificateurJournee:
         self.occupations_patient: dict[int, list[_Occupation]] = {}
         self.occupations_lieu: dict[int, list[_Occupation]] = {}       # un élément par RDV (= une personne)
         self.repas_existants: set[tuple[int, str]] = set()
+        self.candidats: dict[int, list[Soignant]] = {}                  # RDV -> soignants possibles
 
     # ------------------------------------------------------------------
     # 1. Lecture des données
@@ -591,10 +614,39 @@ class PlanificateurJournee:
                     f"{s.prenom} {s.nom} ({s.profession})" for s in r.soignants if horaires_soignant(s) is None
                 )
                 raison = f"Horaire inconnu pour {noms} : renseigner son équipe (matin, apres_midi, jour)."
+            candidats = self._candidats(r)
+            if candidats == []:
+                metier = "aide-soignant(e)" if est_toilette(r) else "kinésithérapeute"
+                raison = raison or (
+                    f"Aucun(e) {metier} avec un horaire connu pour s'occuper de ce RDV "
+                    "(profession, équipe matin / apres_midi / jour)."
+                )
             if raison:
                 self.ignores.append({"rdv_id": r.id, "raison": raison})
             else:
                 self.a_planifier.append(r)
+                if candidats:
+                    self.candidats[r.id] = candidats
+
+    def _candidats(self, rdv: RDV) -> Optional[list[Soignant]]:
+        """
+        Soignants parmi lesquels le solveur choisit (choisir_soignants), ou None
+        si le RDV garde ses soignants : option désactivée, RDV qui a déjà un
+        soignant, sans patient, ou qui n'est ni une toilette ni une rééducation.
+        """
+        if not self.config.choisir_soignants or rdv.soignants or rdv.patient_id is None:
+            return None
+        if est_toilette(rdv):
+            metier = est_aide_soignant
+        elif est_reeducation(rdv):
+            metier = est_kine
+        else:
+            return None
+        return sorted(
+            (s for s in self.soignants_par_id.values()
+             if s.actif and metier(s) and horaires_soignant(s) is not None),
+            key=lambda s: s.id,
+        )
 
     def _bornes_fixes(self, debut: datetime, fin: datetime) -> tuple[int, int]:
         """
@@ -727,7 +779,7 @@ class PlanificateurJournee:
             self.model.Add(fin == debut + duree)
             intervalle = self.model.NewIntervalVar(debut, duree, fin, f"intervalle_{rdv.id}")
 
-            if self.config.regrouper_seances_en_attente:
+            if self.config.regrouper_seances_en_attente and rdv.id not in self.candidats:
                 cle = (rdv.debut, rdv.fin, rdv.type_id, rdv.lieu_id, tuple(sorted(s.id for s in rdv.soignants)))
             else:
                 cle = ("seul", rdv.id)
@@ -736,11 +788,19 @@ class PlanificateurJournee:
             if not representant:
                 self.model.Add(debut == self.taches[groupe].debut)
 
-            self.taches[rdv.id] = _Tache(
+            tache = _Tache(
                 rdv=rdv, duree=duree, debut=debut, fin=fin, intervalle=intervalle,
                 priorite=self.priorite(rdv), groupe=groupe, representant=representant,
                 duree_ajustee=abs(minutes - duree * GRANULARITE) > 1e-9,
             )
+            # Soignant à choisir : exactement un des candidats s'occupe du RDV.
+            for s in self.candidats.get(rdv.id, []):
+                choisi = self.model.NewBoolVar(f"choix_{rdv.id}_{s.id}")
+                option = self.model.NewOptionalIntervalVar(debut, duree, fin, choisi, f"option_{rdv.id}_{s.id}")
+                tache.choix[s.id] = (choisi, option)
+            if tache.choix:
+                self.model.AddExactlyOne(c for c, _ in tache.choix.values())
+            self.taches[rdv.id] = tache
 
     def _representants(self) -> list[_Tache]:
         return [t for t in self.taches.values() if t.representant]
@@ -762,6 +822,11 @@ class PlanificateurJournee:
                 debut_service, fin_service = horaires_soignant(s)
                 self.model.Add(t.debut >= _tranches_haut(debut_service))
                 self.model.Add(t.fin <= _tranches_bas(fin_service))
+            # A bis. Soignant à choisir : horaires de celui qui est choisi.
+            for soignant_id, (choisi, _) in t.choix.items():
+                debut_service, fin_service = horaires_soignant(self.soignants_par_id[soignant_id])
+                self.model.Add(t.debut >= _tranches_haut(debut_service)).OnlyEnforceIf(choisi)
+                self.model.Add(t.fin <= _tranches_bas(fin_service)).OnlyEnforceIf(choisi)
 
             # F. Préférences horaires.
             for pref in self.config.preferences:
@@ -781,7 +846,9 @@ class PlanificateurJournee:
                     t.ecarts.append((retard, pref.poids))
 
         # E. Une rééducation est précédée d'au moins une toilette du même patient,
-        # si une toilette est prévue ce jour-là (RDV fixes ou en attente).
+        # si une toilette est prévue ce jour-là (RDV fixes ou en attente), avec au
+        # moins delai_toilette_reeducation_minutes entre les deux.
+        delai = _tranches_haut(self.config.delai_toilette_reeducation_minutes)
         par_patient: dict[int, dict[str, list]] = {}
         for rdv in self.fixes + self.a_planifier:
             if rdv.patient_id not in self.patients_par_id:
@@ -801,12 +868,12 @@ class PlanificateurJournee:
                 for toilette in groupe["toilettes"]:
                     fin_t = self._fin(toilette)
                     if isinstance(debut_r, int) and isinstance(fin_t, int):
-                        if fin_t <= debut_r:
+                        if fin_t + delai <= debut_r:
                             choix = None  # déjà respecté par deux RDV fixes
                             break
                         continue
                     avant = self.model.NewBoolVar(f"toilette_{toilette.id}_avant_{reeduc.id}")
-                    self.model.Add(fin_t <= debut_r).OnlyEnforceIf(avant)
+                    self.model.Add(fin_t + delai <= debut_r).OnlyEnforceIf(avant)
                     choix.append(avant)
                 if choix is None:
                     continue
@@ -815,7 +882,8 @@ class PlanificateurJournee:
                 else:
                     self.incoherences.append(Incoherence(
                         "TOILETTE_APRES_REEDUCATION",
-                        f"Patient {patient_id} : la rééducation fixe {reeduc.id} n'est précédée d'aucune toilette fixe.",
+                        f"Patient {patient_id} : la rééducation fixe {reeduc.id} n'est précédée d'aucune toilette fixe"
+                        + (f" (avec {delai * GRANULARITE} min d'écart)." if delai else "."),
                         "avertissement", [reeduc.id] + [x.id for x in groupe["toilettes"]],
                     ))
 
@@ -857,22 +925,44 @@ class PlanificateurJournee:
         saturations = []
         for soignant_id in {s.id for t in self._representants() for s in t.rdv.soignants}:
             s = self.soignants_par_id[soignant_id]
-            debut_service, fin_service = horaires_soignant(s)
-            d_s, f_s = _tranches_haut(debut_service), _tranches_bas(fin_service)
-            occupe = sum(
-                max(0, min(f, f_s) - max(d, d_s))
-                for d, f in _fusionner(self.occupations_soignant.get(soignant_id, []) + self.indispos_soignant.get(soignant_id, []))
-            ) * GRANULARITE
-            disponible = (f_s - d_s) * GRANULARITE - occupe
+            d_s, f_s, disponible = self._minutes_libres(soignant_id)
             nouveaux = self._minutes_a_placer(soignant_id)
             if nouveaux > disponible:
                 saturations.append(
                     f"{s.prenom} {s.nom} : {nouveaux} min à placer pour {disponible} min libres "
                     f"dans son service ({_hhmm(d_s)}-{_hhmm(f_s)})"
                 )
+        # Soignant à choisir : la demande totale doit tenir dans le temps libre
+        # de l'ensemble des candidats (même groupe de candidats = même métier).
+        demandes: dict[tuple[int, ...], list[_Tache]] = {}
+        for t in self.taches.values():
+            if t.choix:
+                demandes.setdefault(tuple(sorted(t.choix)), []).append(t)
+        for candidats, taches in demandes.items():
+            a_placer = sum(t.duree for t in taches) * GRANULARITE
+            libres = sum(
+                max(0, self._minutes_libres(sid)[2] - self._minutes_a_placer(sid)) for sid in candidats
+            )
+            if a_placer > libres:
+                libelle = taches[0].rdv.type.libelle
+                saturations.append(
+                    f"{len(taches)} RDV « {libelle} » à répartir ({a_placer} min) pour {libres} min libres "
+                    f"chez les {len(candidats)} soignant(s) possible(s)"
+                )
         if saturations:
             return self._echec("impossible", "Temps de service insuffisant. " + " ; ".join(saturations))
         return None
+
+    def _minutes_libres(self, soignant_id: int) -> tuple[int, int, int]:
+        """(début de service, fin de service) en tranches, et minutes libres dans ce service
+        (horaires moins RDV fixes et indisponibilités)."""
+        debut_service, fin_service = horaires_soignant(self.soignants_par_id[soignant_id])
+        d_s, f_s = _tranches_haut(debut_service), _tranches_bas(fin_service)
+        occupe = sum(
+            max(0, min(f, f_s) - max(d, d_s))
+            for d, f in _fusionner(self.occupations_soignant.get(soignant_id, []) + self.indispos_soignant.get(soignant_id, []))
+        ) * GRANULARITE
+        return d_s, f_s, (f_s - d_s) * GRANULARITE - occupe
 
     # ------------------------------------------------------------------
     # 5. Repas
@@ -943,6 +1033,7 @@ class PlanificateurJournee:
         # Soignants (une séance de groupe = un seul intervalle, celui du représentant)
         concernes = set(self.occupations_soignant) | set(self.indispos_soignant)
         concernes |= {s.id for t in self._representants() for s in t.rdv.soignants}
+        concernes |= {sid for t in self.taches.values() for sid in t.choix}
         for soignant_id in concernes:
             fixes = self.occupations_soignant.get(soignant_id, []) + self.indispos_soignant.get(soignant_id, [])
             intervalles = [
@@ -952,8 +1043,20 @@ class PlanificateurJournee:
             intervalles += [
                 t.intervalle for t in self._representants() if any(s.id == soignant_id for s in t.rdv.soignants)
             ]
+            # RDV dont il pourrait être le soignant choisi (intervalle présent seulement s'il l'est)
+            intervalles += [t.choix[soignant_id][1] for t in self.taches.values() if soignant_id in t.choix]
             if len(intervalles) > 1:
                 self.model.AddNoOverlap(intervalles)
+
+        # Charge maximale avec les soignants à choisir (les soignants fixés sont
+        # déjà vérifiés avant le calcul, dans _verifier_charges).
+        for soignant_id, maximum in self.config.charge_max_minutes.items():
+            options = [(t.duree, t.choix[soignant_id][0]) for t in self.taches.values() if soignant_id in t.choix]
+            if not options:
+                continue
+            deja = sum((f - d) for d, f in _fusionner(self.occupations_soignant.get(soignant_id, [])))
+            deja += self._minutes_a_placer(soignant_id) // GRANULARITE
+            self.model.Add(sum(duree * choisi for duree, choisi in options) <= maximum // GRANULARITE - deja)
 
         # Lieux à capacité limitée : chaque RDV occupe une place
         # (une séance de groupe de 5 patients occupe 5 places).
@@ -1161,6 +1264,7 @@ class PlanificateurJournee:
         etapes = []
         tout_optimal = True
         suivies = [t.debut for t in self.taches.values()] + [v[0] for v in self.repas_vars.values()]
+        suivies += [choisi for t in self.taches.values() for choisi, _ in t.choix.values()]
 
         for i, (priorite, objectif) in enumerate(niveaux):
             restant = limite - (chrono.monotonic() - depart)
@@ -1221,10 +1325,13 @@ class PlanificateurJournee:
         erreurs = []
         debut = {rid: valeurs[t.debut.Name()] for rid, t in self.taches.items()}
         fin = {rid: valeurs[t.fin.Name()] for rid, t in self.taches.items()}
+        soignants_de = {rid: self._soignants_choisis(t, valeurs) for rid, t in self.taches.items()}
         for rid, t in self.taches.items():
             if fin[rid] - debut[rid] != t.duree or debut[rid] < 0 or fin[rid] > HORIZON:
                 erreurs.append(f"RDV {rid} : durée ou bornes incorrectes.")
-            for s in t.rdv.soignants:
+            if t.choix and sum(valeurs[c.Name()] for c, _ in t.choix.values()) != 1:
+                erreurs.append(f"RDV {rid} : il faut exactement un soignant choisi.")
+            for s in soignants_de[rid]:
                 h = horaires_soignant(s)
                 if debut[rid] < _tranches_haut(h[0]) or fin[rid] > _tranches_bas(h[1]):
                     erreurs.append(f"RDV {rid} hors des horaires du soignant {s.id}.")
@@ -1247,11 +1354,11 @@ class PlanificateurJournee:
 
         # Soignants (avec délais d'enchaînement)
         for t in self._representants():
-            for s in t.rdv.soignants:
+            for s in soignants_de[t.rdv.id]:
                 autres = [
                     (debut[u.rdv.id], fin[u.rdv.id], _cle(u.rdv.lieu.libelle), _cle(u.rdv.type.libelle), f"RDV {u.rdv.id}")
                     for u in self._representants()
-                    if u.rdv.id != t.rdv.id and any(x.id == s.id for x in u.rdv.soignants)
+                    if u.rdv.id != t.rdv.id and any(x.id == s.id for x in soignants_de[u.rdv.id])
                 ]
                 autres += [(o.debut, o.fin, o.lieu, o.type, f"fixe {o.rdv_ids[0]}") for o in self.occupations_soignant.get(s.id, [])]
                 autres += [(o.debut, o.fin, None, None, o.libelle) for o in self.indispos_soignant.get(s.id, [])]
@@ -1287,7 +1394,31 @@ class PlanificateurJournee:
                 if pref.obligatoire and pref.concerne(t.rdv):
                     if debut[rid] < _tranches_haut(pref.debut.hour * 60 + pref.debut.minute) or fin[rid] > _tranches_bas(pref.fin.hour * 60 + pref.fin.minute):
                         erreurs.append(f"RDV {rid} hors de sa plage obligatoire.")
+
+        # Toilette avant rééducation (avec le délai), quand l'un des RDV au moins était à placer
+        delai = _tranches_haut(self.config.delai_toilette_reeducation_minutes)
+
+        def bornes(rdv: RDV) -> tuple[int, int]:
+            if rdv.id in self.taches:
+                return debut[rdv.id], fin[rdv.id]
+            return self._bornes_fixes(rdv.debut, rdv.fin)
+
+        for patient in self.patients:
+            rdvs = [r for r in self.fixes + self.a_planifier if r.patient_id == patient.id]
+            toilettes = [r for r in rdvs if est_toilette(r)]
+            if not toilettes:
+                continue
+            for reeduc in (r for r in rdvs if est_reeducation(r) and not est_toilette(r)):
+                if reeduc.id not in self.taches and all(t.id not in self.taches for t in toilettes):
+                    continue  # uniquement des RDV fixes : signalé dans les incohérences
+                if not any(bornes(t)[1] + delai <= bornes(reeduc)[0] for t in toilettes):
+                    erreurs.append(f"Patient {patient.id} : rééducation {reeduc.id} sans toilette terminée avant.")
         return erreurs
+
+    def _soignants_choisis(self, tache: _Tache, valeurs: dict) -> list[Soignant]:
+        """Soignants du RDV : ceux qu'il a déjà, plus celui choisi par le solveur."""
+        choisis = [self.soignants_par_id[sid] for sid, (c, _) in tache.choix.items() if valeurs[c.Name()]]
+        return list(tache.rdv.soignants) + choisis
 
     # ------------------------------------------------------------------
     # Méthode principale (calcul seul)
@@ -1329,10 +1460,11 @@ class PlanificateurJournee:
             return resultat
 
         for rid, t in self.taches.items():
+            soignants = self._soignants_choisis(t, valeurs)
             resultat.propositions.append(PropositionRDV(
                 rdv_id=rid,
                 patient_id=t.rdv.patient_id,
-                soignant_ids=[s.id for s in t.rdv.soignants],
+                soignant_ids=[s.id for s in soignants],
                 type=t.rdv.type.libelle,
                 lieu=t.rdv.lieu.libelle,
                 debut=date_heure(self.jour, valeurs[t.debut.Name()] * GRANULARITE),
@@ -1341,6 +1473,7 @@ class PlanificateurJournee:
                 debut_lu=t.rdv.debut,
                 fin_lu=t.rdv.fin,
                 duree_ajustee=t.duree_ajustee,
+                soignants_ajoutes=[s.id for s in soignants[len(t.rdv.soignants):]],
             ))
         for (patient_id, nom), (debut_var, fin_var, _) in self.repas_vars.items():
             resultat.repas.append({
@@ -1364,7 +1497,8 @@ class PlanificateurJournee:
 
     def enregistrer(self, resultat: ResultatPlanification, valider: bool = True) -> int:
         """
-        Enregistre les créneaux calculés : debut, fin, statut en_attente -> planifie.
+        Enregistre les créneaux calculés : debut, fin, statut en_attente -> planifie,
+        et le soignant choisi par le solveur (option choisir_soignants).
 
         - Refuse tout résultat sans solution valide.
         - Tout ou rien : à la moindre erreur, rollback complet de la transaction.
@@ -1403,6 +1537,11 @@ class PlanificateurJournee:
                     raise ConflitConcurrent(
                         f"Le RDV {p.rdv_id} a été modifié, supprimé ou n'est plus en attente depuis le calcul : "
                         "rien n'a été enregistré, relancer la planification."
+                    )
+                if p.soignants_ajoutes:
+                    self.db.execute(
+                        insert(rdv_soignants),
+                        [{"rdv_id": p.rdv_id, "soignant_id": sid} for sid in p.soignants_ajoutes],
                     )
             if valider:
                 self.db.commit()

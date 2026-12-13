@@ -171,6 +171,7 @@ export interface SynchronisationJSON {
   du: string;
   au: string;
   total_planifies: number;
+  total_crees?: number;
   total_restants: number;
   jours: {
     jour: string;
@@ -178,6 +179,7 @@ export interface SynchronisationJSON {
     message: string;
     nb_en_attente: number;
     nb_planifies: number;
+    nb_crees?: number;
     incoherences: { code: string; gravite: string; message: string }[];
     ignores: { rdv_id: number; raison: string }[];
   }[];
