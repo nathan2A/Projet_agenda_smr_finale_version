@@ -51,7 +51,7 @@ cd frontend
 npm run dev
 ```
 
-Ouvrir ensuite l'adresse affichée, `http://localhost:5173` (Windows : **Ctrl + clic** ; macOS : **Cmd + clic**), puis se connecter avec l'un des comptes de démonstration. Tout mot de passe est accepté.
+Ouvrir ensuite l'adresse affichée, `http://localhost:5173` (Windows : **Ctrl + clic** ; macOS : **Cmd + clic**), puis se connecter avec l'un des comptes de démonstration. Mot de passe : `test1234` (le même pour tous les comptes de démonstration).
 
 | Identifiant | Profil |
 | --- | --- |

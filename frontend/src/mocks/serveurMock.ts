@@ -6,8 +6,10 @@
  * Il simule aussi les conflits avec les mêmes règles que le backend
  * (app/conflits.py). Le frontend, lui, ne fait que les afficher.
  *
- * Connexion : n'importe quel mot de passe est accepté ; l'identifiant est
- * « NOM Prénom » d'une personne des données (ex. « DUPONT Daniel »).
+ * Connexion : l'identifiant est « NOM Prénom » d'une personne des données
+ * (ex. « DUPONT Daniel »). Les mots de passe ne sont jamais gardés en clair :
+ * seule leur empreinte est conservée (voir motsDePasse.ts). Les comptes de
+ * démonstration ont le même mot de passe que ceux du backend (seed.py).
  *
  * Gestion des profils (/utilisateurs) : mêmes règles que le backend (doublon
  * nom + prénom + date de naissance, suppression = archivage). Le transfert des
@@ -18,6 +20,17 @@ import type { CompteJSON, ConflitJSON, RDVCreationJSON, RDVJSON, SuppressionJSON
 import { versIsoLocal } from "@/utils/dates";
 import { formatNom } from "@/utils/noms";
 import { chambres, genererRdv, lieux, typesRdv, utilisateurs, type RdvMock, type UtilisateurMock } from "./donnees";
+import { hacherMotDePasse, verifierMotDePasse } from "./motsDePasse";
+
+/** Mot de passe des comptes de démonstration (identique à seed.py côté backend). */
+export const MOT_DE_PASSE_DEMO = "test1234";
+
+/** Empreinte du mot de passe de chaque compte, par identifiant d'utilisateur. */
+const empreintes = new Map<number, string>();
+/** Empreinte de MOT_DE_PASSE_DEMO, calculée une seule fois pour tous les comptes fictifs. */
+let empreinteDemo: Promise<string> | null = null;
+const empreinteDe = async (id: number) =>
+  empreintes.get(id) ?? (await (empreinteDemo ??= hacherMotDePasse(MOT_DE_PASSE_DEMO)));
 
 let rdvs: RdvMock[] = genererRdv();
 let prochainId = rdvs.length + 1;
@@ -373,13 +386,6 @@ function routesComptes(r: Requete): Reponse {
 function router(r: Requete): Reponse {
   const { methode, chemin } = r;
 
-  if (methode === "POST" && chemin === "/auth/connexion") {
-    const identifiant = normaliser(r.formulaire?.username ?? "");
-    const u = utilisateurs.find((x) => normaliser(x.login) === identifiant && actif(x));
-    if (!u) return erreur(401, "Login ou mot de passe incorrect.");
-    return ok({ access_token: `${JETON_PREFIXE}${u.id}`, token_type: "bearer" });
-  }
-
   const moi = utilisateurDuJeton(r.jeton);
   if (!moi) return erreur(401, "Non connecté, ou session expirée. Connectez-vous à nouveau.");
   const reserveSoignant = () => (estSoignant(moi) ? null : erreur(403, "Accès réservé aux soignants."));
@@ -567,10 +573,33 @@ function router(r: Requete): Reponse {
   return erreur(404, "Not Found");
 }
 
+/** POST /auth/connexion : compare le mot de passe saisi à l'empreinte enregistrée. */
+async function connexion(r: Requete): Promise<Reponse> {
+  const identifiant = normaliser(r.formulaire?.username ?? "");
+  const u = utilisateurs.find((x) => normaliser(x.login) === identifiant && actif(x));
+  // Même message si le login est inconnu ou si le mot de passe est faux
+  if (!u || !(await verifierMotDePasse(r.formulaire?.password ?? "", await empreinteDe(u.id))))
+    return erreur(401, "Login ou mot de passe incorrect.");
+  return ok({ access_token: `${JETON_PREFIXE}${u.id}`, token_type: "bearer" });
+}
+
+/** Les routes du routeur, puis l'enregistrement de l'empreinte si un mot de passe a été choisi. */
+async function traiter(r: Requete): Promise<Reponse> {
+  if (r.methode === "POST" && r.chemin === "/auth/connexion") return connexion(r);
+  const motDePasse = (r.json as CompteJSON | undefined)?.mot_de_passe;
+  const compte = r.chemin.match(/^\/utilisateurs(?:\/(\d+))?$/);
+  const reponse = router(r);
+  if (motDePasse && compte && (r.methode === "POST" || r.methode === "PATCH") && reponse.status < 300) {
+    const id = compte[1] ? Number(compte[1]) : (reponse.data as { id: number }).id;
+    empreintes.set(id, await hacherMotDePasse(motDePasse));
+  }
+  return reponse;
+}
+
 export const transportMock: Transport = async (r) => {
   await new Promise((res) => setTimeout(res, DELAI_MS));
   // Copie profonde : l'appelant ne peut pas modifier l'état interne par accident
-  return JSON.parse(JSON.stringify(router(r))) as Reponse;
+  return JSON.parse(JSON.stringify(await traiter(r))) as Reponse;
 };
 
 /** Exemples d'identifiants affichés sur l'écran de connexion en mode mock. */

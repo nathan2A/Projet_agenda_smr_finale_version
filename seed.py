@@ -83,9 +83,9 @@ def main():
 
     classeur = load_workbook(FICHIER, data_only=True)
 
-    # Un seul hash pour tous les comptes : il est identique et bien plus rapide à produire
+    # Un seul hash pour tous les comptes (même mot de passe de test) : un seul calcul bcrypt
     mdp_hash = bcrypt.hashpw(
-        MOT_DE_PASSE_TEST.encode(), bcrypt.gensalt(rounds=4)
+        MOT_DE_PASSE_TEST.encode(), bcrypt.gensalt()
     ).decode()
 
     with Session(engine) as session:

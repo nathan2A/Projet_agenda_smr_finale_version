@@ -35,7 +35,7 @@ npm run dev                  # ouvrir http://localhost:5173 ; Ctrl + C pour arr�
 Une modification de `.env` n'est prise en compte qu'en relançant `npm run dev`.
 Après un `git pull` qui modifie `package.json`, relancer `npm install`.
 
-Aucun compte n'est nécessaire : **n'importe quel mot de passe est accepté**. L'identifiant est
+Aucun compte n'est à créer : le mot de passe des comptes de démonstration est **`test1234`**. L'identifiant est
 « NOM Prénom » d'une personne des données fictives, par exemple :
 
 | Identifiant | Profil |

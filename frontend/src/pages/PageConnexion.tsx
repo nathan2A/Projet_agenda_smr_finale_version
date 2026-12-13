@@ -7,7 +7,7 @@ import { Navigate, useNavigate } from "react-router-dom";
 import { useAuth } from "@/hooks/useAuth";
 import { useNotifications } from "@/hooks/useNotifications";
 import { estErreurApi, USE_MOCK } from "@/services/api";
-import { COMPTES_DEMO } from "@/mocks/serveurMock";
+import { COMPTES_DEMO, MOT_DE_PASSE_DEMO } from "@/mocks/serveurMock";
 
 export function PageConnexion() {
   const { statut, connexion } = useAuth();
@@ -78,7 +78,7 @@ export function PageConnexion() {
 
       {USE_MOCK && (
         <p className="mt-[2.5rem] max-w-[52rem] text-center text-[0.9rem] text-[#666]">
-          Mode démonstration (données fictives), mot de passe libre. Essayez{" "}
+          Mode démonstration (données fictives), mot de passe « {MOT_DE_PASSE_DEMO} ». Essayez{" "}
           <button type="button" className="underline" onClick={() => setIdentifiant(COMPTES_DEMO.patient)}>
             {COMPTES_DEMO.patient}
           </button>{" "}

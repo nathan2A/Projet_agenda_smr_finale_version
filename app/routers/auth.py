@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app import models as m
 from app import schemas
 from app.deps import get_db, utilisateur_courant
-from app.security import creer_jeton, hacher_mot_de_passe, verifier_mot_de_passe
+from app.security import HASH_FACTICE, creer_jeton, hacher_mot_de_passe, verifier_mot_de_passe
 
 router = APIRouter(prefix="/auth", tags=["Connexion"])
 
@@ -29,10 +29,13 @@ def connexion(
         )
     )
     # Même message dans tous les cas (login inconnu, profil supprimé, mauvais mot
-    # de passe) : on ne révèle pas si le login existe
-    if utilisateur is None or not utilisateur.actif or not verifier_mot_de_passe(
-        formulaire.password, utilisateur.mot_de_passe_hash
-    ):
+    # de passe) : on ne révèle pas si le login existe. Le mot de passe est
+    # toujours vérifié (contre un hash factice si besoin) pour que la durée de
+    # la réponse ne le révèle pas non plus.
+    compte_valide = utilisateur is not None and utilisateur.actif
+    hash_a_verifier = utilisateur.mot_de_passe_hash if compte_valide else HASH_FACTICE
+    mot_de_passe_ok = verifier_mot_de_passe(formulaire.password, hash_a_verifier)
+    if not (compte_valide and mot_de_passe_ok):
         raise HTTPException(
             status_code=401,
             detail="Login ou mot de passe incorrect.",

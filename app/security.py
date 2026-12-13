@@ -110,6 +110,12 @@ def hacher_mot_de_passe(mot_de_passe: str) -> str:
     return bcrypt.hashpw(mot_de_passe.encode(), bcrypt.gensalt()).decode()
 
 
+# Empreinte d'un mot de passe quelconque, utilisée quand le login est inconnu :
+# la vérification prend alors le même temps que pour un vrai compte, ce qui
+# empêche de deviner les logins existants en mesurant la durée de la réponse.
+HASH_FACTICE = bcrypt.hashpw(b"mot-de-passe-factice", bcrypt.gensalt()).decode()
+
+
 def verifier_mot_de_passe(mot_de_passe: str, hash_enregistre: str) -> bool:
     """
     Vérifie si le mot de passe saisi correspond à son empreinte enregistrée dans PostgreSQL.
@@ -134,8 +140,9 @@ def verifier_mot_de_passe(mot_de_passe: str, hash_enregistre: str) -> bool:
         # encode() convertit les chaînes de caractères Python en octets.
         # checkpw() compare le mot de passe saisi avec l'empreinte stockée.
         return bcrypt.checkpw(mot_de_passe.encode(), hash_enregistre.encode())
-    except ValueError:  
-        # Si le hash enregistré est mal formé, la fonction considère le mot de passe comme invalide.
+    except ValueError:
+        # Mot de passe de plus de 72 octets (refusé par bcrypt 5) ou empreinte
+        # mal formée : on considère le mot de passe comme invalide.
         return False
 
 
