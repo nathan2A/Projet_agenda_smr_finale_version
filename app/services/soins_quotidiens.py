@@ -15,7 +15,8 @@ avec le planning, ou les annule (rollback) si le jour est impossible.
 
 Les types et les lieux sont reconnus à leur libellé :
     - type « Toilette… » (durée = sa durée par défaut), lieu « Chambre du patient » ;
-    - type « Kiné » / « Rééducation… », lieu « Plateau kiné ».
+    - type « Rdv Kiné plateau » (ou un autre type de kiné / rééducation qui
+      n'est pas « en chambre »), lieu « Plateau kiné ».
 """
 
 from dataclasses import dataclass, field
@@ -47,9 +48,13 @@ def generer_soins_du_jour(db: Session, jour: date, createur_id: int) -> SoinsCre
     lieux = db.query(Lieu).all()
 
     type_toilette: Optional[TypeRDV] = _premier(types, lambda t: est_type_toilette(t.libelle))
-    # « Toilette » contient « toilette » mais pas « kiné » : pas de confusion possible
-    type_kine: Optional[TypeRDV] = _premier(
-        types, lambda t: est_type_reeducation(t.libelle) and not est_type_toilette(t.libelle)
+    # « Toilette » contient « toilette » mais pas « kiné » : pas de confusion possible.
+    # La séance a lieu au plateau : on préfère « Rdv Kiné plateau » à « Rdv Kiné chambre ».
+    kines = [t for t in types if est_type_reeducation(t.libelle) and not est_type_toilette(t.libelle)]
+    type_kine: Optional[TypeRDV] = (
+        _premier(kines, lambda t: est_type(t.libelle, "plateau"))
+        or _premier(kines, lambda t: not est_type(t.libelle, "chambre"))
+        or _premier(kines, lambda t: True)
     )
     chambre: Optional[Lieu] = _premier(lieux, lambda l: est_type(l.libelle, "chambre"))
     plateau: Optional[Lieu] = _premier(lieux, est_plateau)
@@ -57,7 +62,7 @@ def generer_soins_du_jour(db: Session, jour: date, createur_id: int) -> SoinsCre
     if type_toilette is None:
         resultat.avertissements.append("Aucun type de RDV « Toilette » : les toilettes ne sont pas créées.")
     if type_kine is None:
-        resultat.avertissements.append("Aucun type de RDV « Kiné » : les séances de kiné ne sont pas créées.")
+        resultat.avertissements.append("Aucun type de RDV « Rdv Kiné plateau » : les séances de kiné ne sont pas créées.")
     if chambre is None and type_toilette is not None:
         resultat.avertissements.append("Aucun lieu « Chambre du patient » : les toilettes ne sont pas créées.")
         type_toilette = None

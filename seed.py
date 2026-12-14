@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from app import models as m
 from app.database import engine
 from preparer_planification_auto import preparer as preparer_planification_auto
+from app.types_rdv import completer_types_charte
 
 FICHIER = Path("data/donnees_v1.xlsx")
 
@@ -207,14 +208,19 @@ def main():
             )
             nb_rdv += 1
 
-        # 5) Ce dont la planification automatique a besoin, s'il manque dans l'Excel :
+        # 5) Types de RDV de la charte absents de l'Excel (Repas, Staff…), et
+        #    « Kiné » renommé « Rdv Kiné plateau » (voir app/types_rdv.py)
+        for changement in completer_types_charte(session):
+            print(changement)
+
+        # 6) Ce dont la planification automatique a besoin, s'il manque dans l'Excel :
         #    type « Toilette », aides-soignantes, équipes (voir preparer_planification_auto.py)
         for changement in preparer_planification_auto(session, mdp_hash):
             print(changement)
 
         session.commit()
 
-        # 6) Résumé
+        # 7) Résumé
         print("Base remplie :")
         for nom, modele in (
             ("utilisateurs", m.Utilisateur),
