@@ -1,8 +1,8 @@
 """
 Ajoute ce dont la planification automatique a besoin (données de développement).
 
-    python preparer_planification_auto.py               # applique
-    python preparer_planification_auto.py --simulation  # affiche seulement, n'enregistre rien
+    python scripts/preparer_planification_auto.py               # applique
+    python scripts/preparer_planification_auto.py --simulation  # affiche seulement, n'enregistre rien
 
 Sans risque à relancer : rien n'est ajouté en double, rien d'existant n'est modifié.
 - un type de RDV « Toilette » (30 min), s'il n'y en a pas ;
@@ -11,10 +11,16 @@ Sans risque à relancer : rien n'est ajouté en double, rien d'existant n'est mo
 - une équipe (matin / après-midi, en alternance) pour chaque soignant qui n'en a
   pas, sauf les kinés (leurs horaires viennent de leur profession).
 
-seed.py l'appelle automatiquement après avoir rempli la base.
+scripts/seed.py l'appelle automatiquement après avoir rempli la base.
 """
 
 import sys
+from pathlib import Path
+
+# Les scripts sont dans scripts/ : on ajoute la racine du dépôt au chemin pour « import app ».
+RACINE = Path(__file__).resolve().parent.parent
+if str(RACINE) not in sys.path:
+    sys.path.insert(0, str(RACINE))
 
 from sqlalchemy.orm import Session
 

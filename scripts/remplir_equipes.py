@@ -1,8 +1,8 @@
 """
 Remplit le champ « equipe » des soignants (données de test).
 
-    python remplir_equipes.py               # applique
-    python remplir_equipes.py --simulation  # affiche seulement, n'enregistre rien
+    python scripts/remplir_equipes.py               # applique
+    python scripts/remplir_equipes.py --simulation  # affiche seulement, n'enregistre rien
 
 - Les kinésithérapeutes ne sont pas modifiés : leurs horaires (9h-18h)
   viennent de leur profession.
@@ -16,10 +16,16 @@ Remplit le champ « equipe » des soignants (données de test).
 Sans équipe, le solveur ne connaît pas les horaires d'un soignant et écarte ses
 RDV en attente (message « Horaire inconnu » après « Synchroniser »).
 
-`python seed.py` recrée les soignants sans équipe : relancer ce script après.
+`python scripts/seed.py` recrée les soignants sans équipe : relancer ce script après.
 """
 
 import sys
+from pathlib import Path
+
+# Les scripts sont dans scripts/ : on ajoute la racine du dépôt au chemin pour « import app ».
+RACINE = Path(__file__).resolve().parent.parent
+if str(RACINE) not in sys.path:
+    sys.path.insert(0, str(RACINE))
 
 from app.database import SessionLocal
 from app.models import Soignant

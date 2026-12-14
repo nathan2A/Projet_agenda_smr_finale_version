@@ -1,8 +1,8 @@
 """
 Exemple d'utilisation du planificateur, avec validation humaine.
 
-    python exemple_planification.py              # journée du 20/10/2026
-    python exemple_planification.py 2026-10-21   # autre journée
+    python scripts/exemple_planification.py              # journée du 20/10/2026
+    python scripts/exemple_planification.py 2026-10-21   # autre journée
 
 1. Calcule le planning des RDV « en_attente » (la base n'est pas modifiée).
 2. Affiche les créneaux proposés, les repas, les incohérences et les RDV ignorés.
@@ -13,6 +13,13 @@ déplacement, capacités…) doivent être fournies par l'équipe soignante.
 """
 
 import sys
+from pathlib import Path
+
+# Les scripts sont dans scripts/ : on ajoute la racine du dépôt au chemin pour « import app ».
+RACINE = Path(__file__).resolve().parent.parent
+if str(RACINE) not in sys.path:
+    sys.path.insert(0, str(RACINE))
+
 from datetime import date, datetime, time
 
 from app.database import SessionLocal

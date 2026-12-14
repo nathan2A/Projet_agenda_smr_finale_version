@@ -18,6 +18,8 @@ de Carhaix (CHU de Brest). Projet « Commande Entreprise », IMT Atlantique, 202
 | Backend | Python, FastAPI, SQLAlchemy, Alembic, OR-Tools | `app/` |
 | Base de données | PostgreSQL (lancé avec Docker) | `alembic/versions/`, `data/donnees_v1.xlsx` |
 | Frontend | React, TypeScript, Vite, Tailwind, FullCalendar | `frontend/` |
+| Scripts utilitaires | données de test, import du planning, diagnostic (voir `scripts/README.md`) | `scripts/` |
+| Documentation | manuel utilisateur, documentation du projet, plan de test | `docs/` |
 
 ## Prérequis
 
@@ -39,8 +41,8 @@ Dans `.env` : mettre `POSTGRES_PASSWORD=dev_password` et une `SECRET_KEY` (longu
 ```
 docker compose up -d
 alembic upgrade head
-python seed.py --oui
-python remplir_equipes.py
+python scripts/seed.py --oui
+python scripts/remplir_equipes.py
 uvicorn app.main:app --reload
 ```
 
@@ -56,7 +58,7 @@ npm run dev
 ```
 
 Ouvrir http://localhost:5173. Dans `frontend/.env` : `VITE_USE_MOCK=true` pour des données fictives
-sans backend (n'importe quel mot de passe, ex. identifiant `DUPONT Daniel`), `VITE_USE_MOCK=false`
+sans backend (mot de passe `test1234`, ex. identifiant `DUPONT Daniel`), `VITE_USE_MOCK=false`
 pour utiliser le backend. Relancer `npm run dev` après toute modification de `.env`.
 
 Comptes de test avec le backend : `a05` (patient), `kine1` (soignant), mot de passe `test1234`.

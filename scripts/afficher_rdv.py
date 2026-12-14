@@ -1,11 +1,19 @@
 """
 Affiche dans le terminal les RDV de la journée JOUR (tableau texte).
 
-    python afficher_rdv.py
+    python scripts/afficher_rdv.py
 
 Lecture seule. Pratique pour vérifier le résultat de
-reinitialiser_agenda_test.py ou d'une synchronisation.
+scripts/reinitialiser_agenda_test.py ou d'une synchronisation.
 """
+
+import sys
+from pathlib import Path
+
+# Les scripts sont dans scripts/ : on ajoute la racine du dépôt au chemin pour « import app ».
+RACINE = Path(__file__).resolve().parent.parent
+if str(RACINE) not in sys.path:
+    sys.path.insert(0, str(RACINE))
 
 from datetime import date, datetime, time, timedelta
 

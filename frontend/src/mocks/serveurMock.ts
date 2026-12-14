@@ -9,7 +9,7 @@
  * Connexion : l'identifiant est « NOM Prénom » d'une personne des données
  * (ex. « DUPONT Daniel »). Les mots de passe ne sont jamais gardés en clair :
  * seule leur empreinte est conservée (voir motsDePasse.ts). Les comptes de
- * démonstration ont le même mot de passe que ceux du backend (seed.py).
+ * démonstration ont le même mot de passe que ceux du backend (scripts/seed.py).
  *
  * Gestion des profils (/utilisateurs) : mêmes règles que le backend (doublon
  * nom + prénom + date de naissance, suppression = archivage). Le transfert des
@@ -22,7 +22,7 @@ import { formatNom } from "@/utils/noms";
 import { chambres, genererRdv, lieux, typesRdv, utilisateurs, type RdvMock, type UtilisateurMock } from "./donnees";
 import { hacherMotDePasse, verifierMotDePasse } from "./motsDePasse";
 
-/** Mot de passe des comptes de démonstration (identique à seed.py côté backend). */
+/** Mot de passe des comptes de démonstration (identique à scripts/seed.py côté backend). */
 export const MOT_DE_PASSE_DEMO = "test1234";
 
 /** Empreinte du mot de passe de chaque compte, par identifiant d'utilisateur. */

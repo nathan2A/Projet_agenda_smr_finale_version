@@ -1,8 +1,8 @@
 """
 Importe le planning des soignants (jour par jour) depuis un fichier Excel.
 
-    python importer_planning.py chemin/planning.xlsx
-    python importer_planning.py --modele planning.xlsx [AAAA-MM-JJ] [nb_jours]
+    python scripts/importer_planning.py chemin/planning.xlsx
+    python scripts/importer_planning.py --modele planning.xlsx [AAAA-MM-JJ] [nb_jours]
 
 --modele : crée un fichier prêt à remplir (soignants actifs x jours, à partir
 d'aujourd'hui ou de la date donnée, 14 jours par défaut), pré-rempli avec les
@@ -14,6 +14,13 @@ tout ou rien : à la moindre erreur, rien n'est enregistré.
 """
 
 import sys
+from pathlib import Path
+
+# Les scripts sont dans scripts/ : on ajoute la racine du dépôt au chemin pour « import app ».
+RACINE = Path(__file__).resolve().parent.parent
+if str(RACINE) not in sys.path:
+    sys.path.insert(0, str(RACINE))
+
 from datetime import date
 
 from app.database import SessionLocal
@@ -27,7 +34,7 @@ def main(arguments: list[str]):
     try:
         if arguments[0] == "--modele":
             if len(arguments) < 2:
-                sys.exit("Indiquer le fichier à créer, ex. python importer_planning.py --modele planning.xlsx")
+                sys.exit("Indiquer le fichier à créer, ex. python scripts/importer_planning.py --modele planning.xlsx")
             du = date.fromisoformat(arguments[2]) if len(arguments) > 2 else date.today()
             jours = int(arguments[3]) if len(arguments) > 3 else 14
             with open(arguments[1], "wb") as sortie:

@@ -1,11 +1,19 @@
 """
 Calcule le planning du 20/10/2026 et l'affiche, SANS rien enregistrer.
 
-    python test_planification.py
+    python scripts/test_planification.py
 
 Sert à vérifier rapidement que le solveur fonctionne sur les données de
-seed.py. Pour enregistrer, utiliser exemple_planification.py.
+scripts/seed.py. Pour enregistrer, utiliser scripts/exemple_planification.py.
 """
+
+import sys
+from pathlib import Path
+
+# Les scripts sont dans scripts/ : on ajoute la racine du dépôt au chemin pour « import app ».
+RACINE = Path(__file__).resolve().parent.parent
+if str(RACINE) not in sys.path:
+    sys.path.insert(0, str(RACINE))
 
 from datetime import date
 

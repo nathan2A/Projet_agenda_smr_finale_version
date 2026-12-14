@@ -1,6 +1,6 @@
 # Planification automatique (OR-Tools)
 
-Code : `app/services/planification.py`. Exemple commenté : `exemple_planification.py`.
+Code : `app/services/planification.py`. Exemple commenté : `scripts/exemple_planification.py`.
 
 ## 1. En bref
 
@@ -39,8 +39,8 @@ même fonctionnement avec un placement « au plus tôt ».
 
 **Données nécessaires** : un type de RDV « Toilette », un type « Kiné », les lieux « Chambre du
 patient » et « Plateau kiné », des aides-soignantes et une équipe pour chaque soignant non kiné.
-`python preparer_planification_auto.py` ajoute ce qui manque (sans doublon, sans rien modifier
-d'existant) ; `seed.py` l'appelle automatiquement.
+`python scripts/preparer_planification_auto.py` ajoute ce qui manque (sans doublon, sans rien modifier
+d'existant) ; `scripts/seed.py` l'appelle automatiquement.
 
 **Pour chaque jour**, le bouton « Synchroniser » :
 1. **crée les soins quotidiens** (`app/services/soins_quotidiens.py`) : chaque patient présent
@@ -78,8 +78,8 @@ d'aujourd'hui, avec le planning déjà importé ou les horaires habituels). On l
 **En ligne de commande** :
 
 ```bash
-python importer_planning.py --modele planning.xlsx 2026-12-14 28   # modèle de 28 jours
-python importer_planning.py planning.xlsx                          # import
+python scripts/importer_planning.py --modele planning.xlsx 2026-12-14 28   # modèle de 28 jours
+python scripts/importer_planning.py planning.xlsx                          # import
 ```
 
 **Format** (onglet « Aide » du modèle) : ligne 1 = en-têtes, colonne `login` (ou « NOM Prénom »),
@@ -198,7 +198,7 @@ cause. Même chose si un soignant a plus de RDV à placer que de temps libre dan
 | RDV en attente inutilisable (patient absent, sans personne) : retiré sans le dire. | Listé dans `ignores` avec la raison. |
 | RDV fixe de type repas : le patient devait quand même avoir 30 min libres en plus. | Le repas déjà prévu tient lieu de créneau. |
 | Durée non multiple de 5 min (ex. 32 min). | Arrondie à 35 min et signalée (`duree_ajustee`). |
-| `reinitialiser_agenda_test.py` donnait aussi des **visites** aux kinés (type ajouté en novembre) : journée trop chargée. | Le script exclut le type Visite. |
+| `scripts/reinitialiser_agenda_test.py` donnait aussi des **visites** aux kinés (type ajouté en novembre) : journée trop chargée. | Le script exclut le type Visite. |
 
 ## 6. Enregistrement et modifications concurrentes
 

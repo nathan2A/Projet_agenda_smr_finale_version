@@ -54,11 +54,11 @@ autre de ses RDV, un soignant déjà pris sur ce créneau, ou un RDV hors des ho
 
 ### Avec le backend FastAPI
 
-1. Lancer le backend (PostgreSQL, `alembic upgrade head`, `python seed.py`, `uvicorn app.main:app`).
+1. Lancer le backend (PostgreSQL, `alembic upgrade head`, `python scripts/seed.py`, `uvicorn app.main:app`).
 2. Dans `.env` : `VITE_USE_MOCK=false`.
 3. `npm run dev`.
 
-Les comptes de `seed.py` fonctionnent (ex. `a05` patient, `kine1` soignant, mot de passe `test1234`).
+Les comptes de `scripts/seed.py` fonctionnent (ex. `a05` patient, `kine1` soignant, mot de passe `test1234`).
 
 Le backend n'active pas CORS : en développement, Vite relaie `/api/...` vers le backend
 (`VITE_PROXY_TARGET`) en retirant le préfixe `/api`. Rien à modifier côté backend.
@@ -261,7 +261,7 @@ Tous les soignants sont administrateurs : ils créent, modifient et suppriment l
 | Annuaire (patients et soignants) | fait |
 | Création / modification / suppression de profils | fait |
 
-Tous les écrans ont été testés en mode mock et avec le backend réel (`seed.py`).
+Tous les écrans ont été testés en mode mock et avec le backend réel (`scripts/seed.py`).
 
 Hors V1 (entrées du menu visibles mais inactives) : Activité, Menu, Signaler un bug.
 Non codé (maquettes 17-18) : interface modérateur.

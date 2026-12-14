@@ -1,7 +1,7 @@
 """
 Réinitialise l'agenda de test et le fait planifier par OR-Tools (journée JOUR).
 
-    python reinitialiser_agenda_test.py
+    python scripts/reinitialiser_agenda_test.py
 
 ATTENTION : supprime TOUS les RDV de la base (pas seulement ceux de JOUR).
 À n'utiliser que sur une base de développement.
@@ -13,11 +13,19 @@ ATTENTION : supprime TOUS les RDV de la base (pas seulement ceux de JOUR).
 3. Tout se fait dans une transaction : en cas d'échec, rien n'est modifié.
 
 Seuls les soignants dont les horaires sont connus (kinés, ou équipe renseignée)
-reçoivent des demandes : lancer remplir_equipes.py après seed.py.
+reçoivent des demandes : lancer scripts/remplir_equipes.py après scripts/seed.py.
 
 Les fonctions est_...() ci-dessous sont des copies simplifiées de celles de
 app/services/planification.py.
 """
+
+import sys
+from pathlib import Path
+
+# Les scripts sont dans scripts/ : on ajoute la racine du dépôt au chemin pour « import app ».
+RACINE = Path(__file__).resolve().parent.parent
+if str(RACINE) not in sys.path:
+    sys.path.insert(0, str(RACINE))
 
 from datetime import date, datetime, time, timedelta
 

@@ -3,18 +3,24 @@ seed.py : remplit la base de données avec les données fictives de data/donnees
 
 Utilisation (depuis la racine du projet, environnement virtuel activé, Docker démarré) :
 
-    python seed.py
+    python scripts/seed.py
 
 ATTENTION : ce script VIDE d'abord les tables de données (RDV, patients, soignants,
 utilisateurs, planning des soignants, chambres, lieux, types de RDV) puis les remplit. À n'utiliser que sur
 une base de développement. Il ne modifie pas la structure (c'est le rôle d'Alembic).
 
-Pour ne pas avoir à confirmer : python seed.py --oui
+Pour ne pas avoir à confirmer : python scripts/seed.py --oui
 """
 
 import sys
-from datetime import date, datetime
 from pathlib import Path
+
+# Les scripts sont dans scripts/ : on ajoute la racine du dépôt au chemin pour « import app ».
+RACINE = Path(__file__).resolve().parent.parent
+if str(RACINE) not in sys.path:
+    sys.path.insert(0, str(RACINE))
+
+from datetime import date, datetime
 
 import bcrypt
 from openpyxl import load_workbook
@@ -23,10 +29,10 @@ from sqlalchemy.orm import Session
 
 from app import models as m
 from app.database import engine
-from preparer_planification_auto import preparer as preparer_planification_auto
+from scripts.preparer_planification_auto import preparer as preparer_planification_auto
 from app.types_rdv import completer_types_charte
 
-FICHIER = Path("data/donnees_v1.xlsx")
+FICHIER = RACINE / "data" / "donnees_v1.xlsx"
 
 # Mot de passe de TOUS les comptes de test (développement uniquement)
 MOT_DE_PASSE_TEST = "test1234"
@@ -214,7 +220,7 @@ def main():
             print(changement)
 
         # 6) Ce dont la planification automatique a besoin, s'il manque dans l'Excel :
-        #    type « Toilette », aides-soignantes, équipes (voir preparer_planification_auto.py)
+        #    type « Toilette », aides-soignantes, équipes (voir scripts/preparer_planification_auto.py)
         for changement in preparer_planification_auto(session, mdp_hash):
             print(changement)
 

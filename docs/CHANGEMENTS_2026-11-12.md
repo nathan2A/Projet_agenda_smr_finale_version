@@ -7,8 +7,8 @@
 ```bash
 docker compose up -d          # PostgreSQL
 alembic upgrade head          # nouvelle migration 5b2e8f4c1a37
-python seed.py                # facultatif : repartir des données de test (efface tout)
-python remplir_equipes.py     # si vous avez relancé seed.py
+python scripts/seed.py                # facultatif : repartir des données de test (efface tout)
+python scripts/remplir_equipes.py     # si vous avez relancé scripts/seed.py
 ```
 
 Puis relancer le backend (`uvicorn app.main:app --reload`) et le frontend (`cd frontend && npm run dev`).

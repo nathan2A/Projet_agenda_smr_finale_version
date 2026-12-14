@@ -19,7 +19,7 @@ Puis relancer le backend (`uvicorn app.main:app --reload`) et le frontend (`cd f
   - `description_etat` (texte, facultatif) : description de la pathologie / état du patient.
 - Table `rdv` : `annule_par_id` (personne qui a annulé le RDV).
 - Nouvelle table `notifications` (`destinataire_id`, `message`, `rdv_id`, `creee_le`, `lue`).
-- `seed.py` vide aussi la table `notifications`.
+- `scripts/seed.py` vide aussi la table `notifications`.
 
 ### Routes
 - `GET /patients` (soignants) : renvoie aussi `apte` et `description_etat`.

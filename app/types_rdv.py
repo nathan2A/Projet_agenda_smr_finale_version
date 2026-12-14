@@ -6,7 +6,7 @@ les durées par défaut sont des valeurs proposées, modifiables dans la base.
 
 completer_types_charte() ajoute les types qui manquent et renomme les anciens
 libellés (« Kiné » -> « Rdv Kiné plateau », « RDV extérieur » -> « RdV extérieur »)
-sans toucher aux RDV existants (ils gardent le même type). Appelé par seed.py ;
+sans toucher aux RDV existants (ils gardent le même type). Appelé par scripts/seed.py ;
 la migration Alembic e5b1c7a3d820 fait la même chose sur une base existante.
 
 Attention : le solveur reconnaît les types à des mots de leur libellé
